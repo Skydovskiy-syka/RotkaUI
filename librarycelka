@@ -12,7 +12,10 @@
 		mod:AddToggle({ Name = "...", Default = true, Callback = function(v) end })
 		mod:AddSlider({ Name = "...", Min = 1, Max = 6, Default = 3, Step = 0.1, Suffix = "м", Callback = function(v) end })
 		mod:AddDropdown({ Name = "...", Options = {"A","B"}, Default = "A", Callback = function(v) end })
-		win:SetTheme("Ocean") / win:AddTheme({...}) / win:GetConfig() / win:LoadConfig(data)
+		win:SetTheme("Супермен") / win:AddTheme({Name=..., Accent=Color3, Accent2=Color3})
+		win:GetConfig() / win:LoadConfig(data)
+		win:SetLogo("rbxassetid://123456") -- логотип слева вверху (или Logo = "..." в Celestial.new)
+		win:Notify("Заголовок", "Текст", 3)   -- всплывающее уведомление
 		win:SetVisible(true) / win:Toggle() / win:Destroy()
 
 	Важно: Callback'и — клиентская логика UI. Любой геймплей (здоровье, валюта, урон)
@@ -24,6 +27,7 @@ local UserInputService = game:GetService("UserInputService")
 local TweenService = game:GetService("TweenService")
 local Lighting = game:GetService("Lighting")
 local HttpService = game:GetService("HttpService")
+local RunService = game:GetService("RunService")
 
 local WHITE = Color3.new(1, 1, 1)
 local FONT_BOLD = Enum.Font.GothamBold
@@ -36,6 +40,9 @@ export type Theme = {
 	Name: string,
 	Accent: Color3,
 	Accent2: Color3,
+	Mid: Color3?,
+	Top: Color3?,
+	Bottom: Color3?,
 	Background: Color3,
 	Surface: Color3,
 	Field: Color3,
@@ -51,6 +58,7 @@ export type WindowConfig = {
 	Size: Vector2?,
 	ToggleKey: Enum.KeyCode?,
 	Blur: boolean?,
+	AnimatedTitle: boolean?,
 	Theme: string?,
 	Parent: Instance?,
 	OnExit: (() -> ())?,
@@ -246,17 +254,72 @@ local function makeTheme(name: string, accent: Color3, accent2: Color3, override
 			theme[key] = value
 		end
 	end
+	theme.Mid = theme.Mid or theme.Accent:Lerp(theme.Accent2, 0.5)
+	theme.Top = theme.Top or theme.Accent
+	theme.Bottom = theme.Bottom or theme.Accent2
 	return theme
 end
 
+local function lum(c: Color3): number
+	return 0.299 * c.R + 0.587 * c.G + 0.114 * c.B
+end
+
+-- t: 0 Accent -> .25 Mid -> .5 Accent2 -> .75 Mid -> 1 Accent (плавная лента)
+local function triBlend(a: Color3, b: Color3, c: Color3, t: number): Color3
+	t = t % 1
+	if t < 0.25 then
+		return a:Lerp(b, t / 0.25)
+	end
+	if t < 0.5 then
+		return b:Lerp(c, (t - 0.25) / 0.25)
+	end
+	if t < 0.75 then
+		return c:Lerp(b, (t - 0.5) / 0.25)
+	end
+	return b:Lerp(a, (t - 0.75) / 0.25)
+end
+
+-- Тема из двух hex-цветов (верх / низ). Accent — более светлый, Accent2 — более тёмный.
+local function themeFromHex(name: string, topHex: string, bottomHex: string): Theme
+	local top = Color3.fromHex(topHex)
+	local bottom = Color3.fromHex(bottomHex)
+	local a, b = top, bottom
+	if lum(a) < lum(b) then
+		a, b = b, a
+	end
+	return makeTheme(name, a, b, { Top = top, Bottom = bottom })
+end
+
+local THEME_PRESETS = {
+	{ "Фиолетово-голубой", "5433ff", "00ffff" },
+	{ "Конфетный", "fc00ff", "00dbde" },
+	{ "Сиреневый", "c8a2c8", "b93b8f" },
+	{ "Мятно-малиновый", "0abfbc", "fc354c" },
+	{ "Супермен", "0099f7", "f11712" },
+	{ "Космос", "c33764", "1d2671" },
+	{ "Галактика", "2c3e50", "fd746c" },
+	{ "Аметисто-жёлтый", "8e43ed", "f0ec8b" },
+	{ "Восход", "ff5f6d", "ffc371" },
+	{ "Лунада", "5433ff", "a5fecb" },
+	{ "Пурпурно-морской", "8360c3", "2ebf91" },
+	{ "Солнечный закат", "ff4500", "ffa500" },
+	{ "Лунный свет", "f4e2d8", "ba5370" },
+	{ "Мятный шоколад", "98fb98", "006400" },
+	{ "Малиновый смузи", "ffb6c1", "ff1493" },
+	{ "Эвкалиптовый", "44d7a8", "006442" },
+	{ "Обморожение", "00ffff", "003333" },
+	{ "Холодная ягода", "d5ccea", "491f7a" },
+	{ "Грозовое море", "4158d0", "0b1530" },
+	{ "Закатное сияние", "ff4500", "7a1d00" },
+	{ "Багряный рассвет", "b3001b", "1a0508" },
+}
+
 Celestial.Themes = {
 	makeTheme("Celestial", rgb(228, 58, 88), rgb(58, 118, 232)),
-	makeTheme("Ocean", rgb(0, 194, 203), rgb(60, 90, 235)),
-	makeTheme("Sunset", rgb(255, 128, 56), rgb(214, 40, 120)),
-	makeTheme("Emerald", rgb(40, 200, 120), rgb(20, 120, 200)),
-	makeTheme("Violet", rgb(176, 84, 240), rgb(80, 92, 240)),
-	makeTheme("Mono", rgb(236, 236, 236), rgb(112, 112, 124)),
 }
+for _, preset in ipairs(THEME_PRESETS) do
+	table.insert(Celestial.Themes, themeFromHex(preset[1], preset[2], preset[3]))
+end
 
 ----------------------------------------------------------------------
 -- Классы
@@ -277,15 +340,27 @@ function Window:_bind(fn: (Theme) -> ())
 end
 
 function Window:_themeProp(inst: Instance, prop: string, key: string)
+	local first = true
 	self:_bind(function(theme)
-		inst[prop] = theme[key]
+		local value = theme[key]
+		if first then
+			first = false
+			inst[prop] = value
+		elseif inst.Parent ~= nil then
+			tween(inst, 0.3, { [prop] = value })
+		end
 	end)
 end
 
 function Window:_gradient(parent: Instance, rotation: number?): any
 	local grad = create("UIGradient", { Rotation = rotation or 0, Parent = parent })
 	self:_bind(function(theme)
-		grad.Color = ColorSequence.new(theme.Accent, theme.Accent2)
+		local mid = theme.Mid or theme.Accent:Lerp(theme.Accent2, 0.5)
+		grad.Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, theme.Accent),
+			ColorSequenceKeypoint.new(0.5, mid),
+			ColorSequenceKeypoint.new(1, theme.Accent2),
+		})
 	end)
 	return grad
 end
@@ -391,10 +466,35 @@ function Window:_newScroll(kind: string): any
 end
 
 function Window:_show(page: any)
+	local changed = (self._activePage ~= page)
 	for _, p in ipairs(self._allPages) do
 		p.Visible = (p == page)
 	end
 	self._activePage = page
+	if changed then
+		page.Position = UDim2.fromOffset(0, 14)
+		tween(page, 0.28, { Position = UDim2.fromOffset(0, 0) }, Enum.EasingStyle.Quint)
+	end
+	for _, mod in ipairs(self.Modules) do
+		mod._gearOpen = (mod.SettingsPage ~= nil and mod.SettingsPage == page)
+		mod:_updateGear()
+	end
+	self:_updateThemeGear()
+end
+
+-- Шестерёнка справа вверху: наведение -45°, открыта вкладка Themes -180°, иначе 0°
+function Window:_updateThemeGear()
+	local icon = self._themeIcon
+	if not icon then
+		return
+	end
+	local open = (self._themesTab ~= nil and self._activePage == self._themesTab.Page)
+	local target = open and -180 or (self._themeHover and -45 or 0)
+	if self._themeTarget == target then
+		return
+	end
+	self._themeTarget = target
+	tween(icon, open and 0.45 or 0.25, { Rotation = target }, open and Enum.EasingStyle.Quint or Enum.EasingStyle.Quad)
 end
 
 function Window:_section(name: string): any
@@ -466,6 +566,14 @@ function Window:_addTab(name: string, icon: string?, sectionName: string, kind: 
 	btn.MouseButton1Click:Connect(function()
 		self:_selectTab(tab)
 	end)
+	btn.MouseEnter:Connect(function()
+		tab._hover = true
+		self:_refreshTabs(true)
+	end)
+	btn.MouseLeave:Connect(function()
+		tab._hover = false
+		self:_refreshTabs(true)
+	end)
 
 	table.insert(self.Tabs, tab)
 	if not self.CurrentTab and not builtin then
@@ -485,13 +593,17 @@ function Window:_refreshTabs(animate: boolean)
 	local theme = self.Theme
 	for _, t in ipairs(self.Tabs) do
 		local active = (t == self.CurrentTab)
-		local color = active and theme.Text or theme.Muted
+		local hover = (t._hover == true)
+		local color = active and theme.Text or (hover and theme.SubText or theme.Muted)
+		local bg = active and 0 or (hover and 0.9 or 1)
+		local pos = UDim2.fromOffset(active and 46 or (hover and 44 or 42), 0)
 		if animate then
-			tween(t.Button, 0.2, { BackgroundTransparency = active and 0 or 1 })
-			tween(t.Label, 0.2, { TextColor3 = color })
+			tween(t.Button, 0.2, { BackgroundTransparency = bg })
+			tween(t.Label, 0.2, { TextColor3 = color, Position = pos })
 		else
-			t.Button.BackgroundTransparency = active and 0 or 1
+			t.Button.BackgroundTransparency = bg
 			t.Label.TextColor3 = color
+			t.Label.Position = pos
 		end
 		setIconColor(t.Icon, color)
 	end
@@ -563,7 +675,21 @@ function Window:_makeCard(parent: Instance, order: number)
 		Parent = card,
 	})
 	corner(fill, 8)
-	return card, fill, stroke
+
+	local scale = create("UIScale", { Parent = card })
+	card.MouseEnter:Connect(function()
+		tween(scale, 0.15, { Scale = 1.02 })
+	end)
+	card.MouseLeave:Connect(function()
+		tween(scale, 0.15, { Scale = 1 })
+	end)
+	card.MouseButton1Down:Connect(function()
+		tween(scale, 0.08, { Scale = 0.97 })
+	end)
+	card.MouseButton1Up:Connect(function()
+		tween(scale, 0.12, { Scale = 1.02 })
+	end)
+	return card, fill, stroke, scale
 end
 
 function Window:_row(parent: Instance, height: number, order: number, clickable: boolean?): any
@@ -585,6 +711,14 @@ function Window:_row(parent: Instance, height: number, order: number, clickable:
 	self:_themeProp(row, "BackgroundColor3", "Field")
 	local stroke = create("UIStroke", { Thickness = 1, Parent = row })
 	self:_themeProp(stroke, "Color", "Stroke")
+	if clickable then
+		row.MouseEnter:Connect(function()
+			tween(stroke, 0.15, { Color = rgb(78, 78, 78) })
+		end)
+		row.MouseLeave:Connect(function()
+			tween(stroke, 0.15, { Color = self.Theme.Stroke })
+		end)
+	end
 	return row
 end
 
@@ -604,6 +738,20 @@ function Window:_button(parent: Instance, text: string, pos: UDim2, anchor: Vect
 	})
 	corner(btn, 6)
 	self:_gradient(btn, 0)
+
+	local scale = create("UIScale", { Parent = btn })
+	btn.MouseEnter:Connect(function()
+		tween(scale, 0.12, { Scale = 1.05 })
+	end)
+	btn.MouseLeave:Connect(function()
+		tween(scale, 0.12, { Scale = 1 })
+	end)
+	btn.MouseButton1Down:Connect(function()
+		tween(scale, 0.07, { Scale = 0.94 })
+	end)
+	btn.MouseButton1Up:Connect(function()
+		tween(scale, 0.1, { Scale = 1.05 })
+	end)
 	return btn
 end
 
@@ -649,9 +797,9 @@ function Window:_createModule(tab: any, cfg: ModuleConfig): any
 		_optOrder = 0,
 	}, Module)
 
-	local card, fill, stroke = self:_makeCard(tab.Page, order)
+	local card, fill, stroke, cardScale = self:_makeCard(tab.Page, order)
 	card.Name = cfg.Name
-	self:_gradient(fill, (order % 2 == 0) and 195 or 15)
+	local fillGradient = self:_gradient(fill, (order % 2 == 0) and 195 or 15)
 
 	-- верхняя строка: имя + шестерёнка + бинд
 	local row = create("Frame", {
@@ -735,13 +883,24 @@ function Window:_createModule(tab: any, cfg: ModuleConfig): any
 	mod.Fill = fill
 	mod.Stroke = stroke
 	mod.Gear = gear
+	mod.GearIcon = gearIcon
 	mod.BindLabel = bindLabel
+	mod.FillGradient = fillGradient
+	mod.CardScale = cardScale
 
 	card.MouseButton1Click:Connect(function()
 		mod:Toggle()
 	end)
 	gear.MouseButton1Click:Connect(function()
 		mod:OpenSettings()
+	end)
+	gear.MouseEnter:Connect(function()
+		mod._gearHover = true
+		mod:_updateGear()
+	end)
+	gear.MouseLeave:Connect(function()
+		mod._gearHover = false
+		mod:_updateGear()
 	end)
 	clip.MouseButton1Click:Connect(function()
 		mod:_beginBind()
@@ -780,6 +939,22 @@ function Module:_refresh(animate: boolean)
 		self.Fill.BackgroundTransparency = fillT
 		self.Stroke.Transparency = strokeT
 	end
+
+	-- медленное вращение градиента, пока модуль включён
+	if on then
+		if not self._spin then
+			local grad = self.FillGradient
+			self._spin = TweenService:Create(
+				grad,
+				TweenInfo.new(8, Enum.EasingStyle.Linear, Enum.EasingDirection.Out, -1),
+				{ Rotation = grad.Rotation + 360 }
+			)
+			self._spin:Play()
+		end
+	elseif self._spin then
+		self._spin:Cancel()
+		self._spin = nil
+	end
 end
 
 function Module:SetEnabled(state: boolean, silent: boolean?)
@@ -789,6 +964,10 @@ function Module:SetEnabled(state: boolean, silent: boolean?)
 	end
 	self.Enabled = state
 	self:_refresh(true)
+	local scale = self.CardScale
+	tween(scale, 0.1, { Scale = 1.07 }).Completed:Once(function()
+		tween(scale, 0.25, { Scale = 1.02 }, Enum.EasingStyle.Back)
+	end)
 	if self.Callback and not silent then
 		task.spawn(self.Callback, state)
 	end
@@ -855,6 +1034,13 @@ function Module:_ensureSettings(): any
 		Position = UDim2.fromOffset(96, 0),
 		Size = UDim2.new(1, -96, 1, 0),
 	})
+	local backScale = create("UIScale", { Parent = back })
+	back.MouseEnter:Connect(function()
+		tween(backScale, 0.12, { Scale = 1.06 })
+	end)
+	back.MouseLeave:Connect(function()
+		tween(backScale, 0.12, { Scale = 1 })
+	end)
 	back.MouseButton1Click:Connect(function()
 		if win._searching then
 			win:_show(win.SearchPage)
@@ -867,12 +1053,35 @@ function Module:_ensureSettings(): any
 	return page
 end
 
+-- Шестерёнка: наведение -45°, настройки открыты -180°, закрыты -> обратно на 0°
+function Module:_updateGear()
+	local icon = self.GearIcon
+	if not icon then
+		return
+	end
+	local open = (self._gearOpen == true)
+	local target = open and -180 or (self._gearHover and -45 or 0)
+	if self._gearTarget == target then
+		return
+	end
+	self._gearTarget = target
+	tween(icon, open and 0.45 or 0.25, { Rotation = target }, open and Enum.EasingStyle.Quint or Enum.EasingStyle.Quad)
+end
+
 function Module:OpenSettings()
 	if not self.SettingsPage then
 		return
 	end
-	self.Window:_show(self.SettingsPage)
-	self.SettingsPage.CanvasPosition = Vector2.zero
+	local win = self.Window
+	self._gearOpen = true
+	self:_updateGear()
+	-- даём шестерёнке провернуться, потом показываем страницу
+	task.delay(0.32, function()
+		if self._gearOpen then
+			win:_show(self.SettingsPage)
+			self.SettingsPage.CanvasPosition = Vector2.zero
+		end
+	end)
 end
 
 ----------------------------------------------------------------------
@@ -1003,7 +1212,7 @@ function Module:AddSlider(cfg: { Name: string, Min: number?, Max: number?, Defau
 
 	local function render()
 		local alpha = (opt.Value - min) / (max - min)
-		fillBar.Size = UDim2.fromScale(alpha, 1)
+		tween(fillBar, 0.08, { Size = UDim2.fromScale(alpha, 1) })
 		valueLbl.Text = format(opt.Value)
 	end
 	render()
@@ -1154,7 +1363,7 @@ function Module:AddDropdown(cfg: { Name: string, Options: { string }, Default: s
 		btn.MouseButton1Click:Connect(function()
 			opt:Set(name)
 			list.Visible = false
-			arrow.Rotation = 0
+			tween(arrow, 0.25, { Rotation = 0 }, Enum.EasingStyle.Back)
 		end)
 	end
 	win:_bind(function()
@@ -1162,8 +1371,20 @@ function Module:AddDropdown(cfg: { Name: string, Options: { string }, Default: s
 	end)
 
 	header.MouseButton1Click:Connect(function()
-		list.Visible = not list.Visible
-		arrow.Rotation = list.Visible and 180 or 0
+		local open = not list.Visible
+		list.Visible = open
+		tween(arrow, 0.25, { Rotation = open and 180 or 0 }, Enum.EasingStyle.Back)
+		if open then
+			for i, name in ipairs(cfg.Options) do
+				local b = buttons[name]
+				if b then
+					b.TextTransparency = 1
+					task.delay((i - 1) * 0.03, function()
+						tween(b, 0.2, { TextTransparency = 0 })
+					end)
+				end
+			end
+		end
 	end)
 
 	self.Options[cfg.Name] = opt
@@ -1183,34 +1404,100 @@ function Window:_renderThemes()
 			child:Destroy()
 		end
 	end
-	for i, theme in ipairs(self.ThemeList) do
-		local card, fill, stroke = self:_makeCard(page, i)
-		card.Name = theme.Name
-		self:_gradient(fill, 15)
+	local layout = page:FindFirstChildOfClass("UIGridLayout")
+	if layout then
+		layout.CellSize = UDim2.fromOffset(self._themeCellW, 66)
+		layout.CellPadding = UDim2.fromOffset(11, 11)
+	end
 
-		self:_label(card, {
-			Text = theme.Name,
-			TextSize = 16,
-			Position = UDim2.fromOffset(10, 8),
-			Size = UDim2.new(1, -20, 0, 22),
-		})
-		local bar = create("Frame", {
+	for i, theme in ipairs(self.ThemeList) do
+		local top = theme.Top or theme.Accent
+		local bottom = theme.Bottom or theme.Accent2
+
+		local card = create("TextButton", {
+			Name = theme.Name,
+			Text = "",
+			AutoButtonColor = false,
 			BackgroundColor3 = WHITE,
 			BorderSizePixel = 0,
-			Position = UDim2.fromOffset(10, 38),
-			Size = UDim2.new(1, -20, 0, 10),
+			LayoutOrder = i,
+			Parent = page,
+		})
+		corner(card, 12)
+		create("UIGradient", { Rotation = 90, Color = ColorSequence.new(top, bottom), Parent = card })
+		local st = create("UIStroke", {
+			Color = WHITE,
+			Thickness = 2,
+			Transparency = 1,
+			ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
 			Parent = card,
 		})
-		corner(bar, 5)
-		create("UIGradient", { Color = ColorSequence.new(theme.Accent, theme.Accent2), Parent = bar })
+		local scale = create("UIScale", { Parent = card })
+
+		create("TextLabel", {
+			BackgroundTransparency = 1,
+			Text = theme.Name,
+			Font = FONT_BOLD,
+			TextSize = 12,
+			TextColor3 = WHITE,
+			TextStrokeTransparency = 0.85,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+			Position = UDim2.fromOffset(10, 6),
+			Size = UDim2.new(1, -20, 0, 16),
+			Parent = card,
+		})
+		for idx, color in ipairs({ top, bottom }) do
+			create("TextLabel", {
+				BackgroundTransparency = 1,
+				Text = "#" .. color:ToHex(),
+				Font = FONT_MED,
+				TextSize = 9,
+				TextColor3 = WHITE,
+				TextTransparency = 0.1,
+				TextStrokeTransparency = 0.9,
+				TextXAlignment = Enum.TextXAlignment.Left,
+				Position = UDim2.new(0, 10, 1, idx == 1 and -30 or -17),
+				Size = UDim2.fromOffset(90, 12),
+				Parent = card,
+			})
+		end
+		local badge = create("Frame", {
+			BackgroundColor3 = rgb(240, 240, 240),
+			BorderSizePixel = 0,
+			AnchorPoint = Vector2.new(1, 1),
+			Position = UDim2.new(1, -8, 1, -8),
+			Size = UDim2.fromOffset(24, 24),
+			Parent = card,
+		})
+		corner(badge, 7)
+		create("TextLabel", {
+			BackgroundTransparency = 1,
+			Text = tostring(i),
+			Font = FONT_BOLD,
+			TextSize = 12,
+			TextColor3 = rgb(30, 30, 36),
+			Size = UDim2.fromScale(1, 1),
+			Parent = badge,
+		})
 
 		self:_bind(function(current)
-			if not fill.Parent then
+			if not card.Parent then
 				return
 			end
-			local selected = (current == theme)
-			fill.BackgroundTransparency = selected and 0 or 1
-			stroke.Transparency = selected and 1 or 0
+			tween(st, 0.2, { Transparency = (current == theme) and 0 or 1 })
+		end)
+		card.MouseEnter:Connect(function()
+			tween(scale, 0.15, { Scale = 1.03 })
+		end)
+		card.MouseLeave:Connect(function()
+			tween(scale, 0.15, { Scale = 1 })
+		end)
+		card.MouseButton1Down:Connect(function()
+			tween(scale, 0.08, { Scale = 0.96 })
+		end)
+		card.MouseButton1Up:Connect(function()
+			tween(scale, 0.12, { Scale = 1.03 })
 		end)
 		card.MouseButton1Click:Connect(function()
 			self:SetTheme(theme)
@@ -1416,6 +1703,71 @@ function Window:_onInput(input: InputObject, processed: boolean)
 	end
 end
 
+function Window:SetLogo(assetId: string?)
+	local has = type(assetId) == "string" and assetId ~= ""
+	self._logoImg.Image = has and assetId or ""
+	self._logoImg.Visible = has
+	self._logoPlaceholder.Visible = not has
+end
+
+function Window:Notify(title: string, text: string?, duration: number?)
+	local slot = create("Frame", {
+		BackgroundTransparency = 1,
+		ClipsDescendants = true,
+		Size = UDim2.new(1, 0, 0, 58),
+		Parent = self._toasts,
+	})
+	local toast = create("Frame", {
+		BorderSizePixel = 0,
+		Position = UDim2.new(1, 24, 0, 0),
+		Size = UDim2.fromScale(1, 1),
+		Parent = slot,
+	})
+	corner(toast, 10)
+	self:_themeProp(toast, "BackgroundColor3", "Background")
+	local st = create("UIStroke", { Thickness = 1, Parent = toast })
+	self:_themeProp(st, "Color", "Stroke")
+	local bar = create("Frame", {
+		BackgroundColor3 = WHITE,
+		BorderSizePixel = 0,
+		Position = UDim2.fromOffset(8, 10),
+		Size = UDim2.new(0, 3, 1, -20),
+		Parent = toast,
+	})
+	corner(bar, 2)
+	self:_gradient(bar, 90)
+	self:_label(toast, {
+		Text = tostring(title),
+		TextSize = 13,
+		Position = UDim2.fromOffset(20, 8),
+		Size = UDim2.new(1, -28, 0, 18),
+		TextTruncate = Enum.TextTruncate.AtEnd,
+	})
+	if text then
+		self:_label(toast, {
+			Text = tostring(text),
+			Font = FONT_MED,
+			TextSize = 11,
+			Position = UDim2.fromOffset(20, 28),
+			Size = UDim2.new(1, -28, 0, 22),
+			TextWrapped = true,
+			TextYAlignment = Enum.TextYAlignment.Top,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+		}, "SubText")
+	end
+
+	tween(toast, 0.4, { Position = UDim2.new(0, 0, 0, 0) }, Enum.EasingStyle.Quint)
+	task.delay(duration or 3, function()
+		if not slot.Parent then
+			return
+		end
+		local out = tween(toast, 0.3, { Position = UDim2.new(1, 24, 0, 0) }, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
+		out.Completed:Once(function()
+			slot:Destroy()
+		end)
+	end)
+end
+
 function Window:Destroy()
 	for _, conn in ipairs(self._conns) do
 		conn:Disconnect()
@@ -1460,6 +1812,7 @@ function Window:_build(config: WindowConfig, player: Player)
 	local size = self.Size
 	local contentW = size.X - 202
 	self._cellW = math.floor((contentW - 14 - 30 - 14) / 2)
+	self._themeCellW = math.floor((contentW - 14 - 30 - 22) / 3)
 
 	local parent = config.Parent or player:WaitForChild("PlayerGui")
 	local old = parent:FindFirstChild("CelestialUI")
@@ -1480,6 +1833,18 @@ function Window:_build(config: WindowConfig, player: Player)
 		Parent = parent,
 	})
 	self.Gui = gui
+
+	local toasts = create("Frame", {
+		Name = "Toasts",
+		BackgroundTransparency = 1,
+		AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.new(1, -16, 0, 16),
+		Size = UDim2.fromOffset(270, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		Parent = gui,
+	})
+	create("UIListLayout", { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder, Parent = toasts })
+	self._toasts = toasts
 
 	if config.Blur ~= false then
 		self._blur = create("BlurEffect", { Name = "CelestialBlur", Size = 0, Parent = Lighting })
@@ -1533,27 +1898,64 @@ function Window:_build(config: WindowConfig, player: Player)
 		BackgroundTransparency = 1,
 		Size = UDim2.fromScale(1, 1),
 		ScaleType = Enum.ScaleType.Crop,
-		Image = config.Logo or "",
+		Image = "",
+		Visible = false,
 		Parent = logo,
 	})
 	corner(logoImg, 12)
+
+	-- заглушка (градиент + первая буква), пока не задан ассет логотипа
+	local titleText = config.Title or "Celestial"
+	local firstChar = string.match(titleText, "^" .. utf8.charpattern) or "C"
+	local logoPlaceholder = create("Frame", {
+		BackgroundColor3 = WHITE,
+		BorderSizePixel = 0,
+		Size = UDim2.fromScale(1, 1),
+		Parent = logo,
+	})
+	corner(logoPlaceholder, 12)
+	self:_gradient(logoPlaceholder, 45)
+	create("TextLabel", {
+		BackgroundTransparency = 1,
+		Text = string.upper(firstChar),
+		Font = FONT_BOLD,
+		TextSize = 28,
+		TextColor3 = WHITE,
+		Size = UDim2.fromScale(1, 1),
+		Parent = logoPlaceholder,
+	})
+
 	local logoStroke = create("UIStroke", { Thickness = 2, Color = WHITE, Parent = logo })
 	self:_gradient(logoStroke, 45)
-	if not config.Logo then
-		task.spawn(function()
-			local ok, content = pcall(Players.GetUserThumbnailAsync, Players, player.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size100x100)
-			if ok and logoImg.Parent then
-				logoImg.Image = content
-			end
-		end)
-	end
-	self:_label(sideHeader, {
-		Text = config.Title or "Celestial",
+	self._logoImg = logoImg
+	self._logoPlaceholder = logoPlaceholder
+	self:SetLogo(config.Logo)
+
+	local titleLabel = create("TextLabel", {
+		BackgroundTransparency = 1,
+		Text = titleText,
+		Font = FONT_BOLD,
 		TextSize = 22,
+		TextColor3 = WHITE,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd,
 		Position = UDim2.fromOffset(72, 10),
 		Size = UDim2.new(1, -80, 0, 52),
-		TextTruncate = Enum.TextTruncate.AtEnd,
+		Parent = sideHeader,
 	})
+	self._titleLabel = titleLabel
+	if config.AnimatedTitle ~= false then
+		table.insert(self._conns, RunService.RenderStepped:Connect(function()
+			if not main.Visible then
+				return
+			end
+			local t = self.Theme
+			local mid = t.Mid or t.Accent:Lerp(t.Accent2, 0.5)
+			local c = triBlend(t.Accent, mid, t.Accent2, (os.clock() * 0.3) % 1)
+			-- тёмные оттенки подсветляем, чтобы заголовок читался на тёмном фоне
+			titleLabel.TextColor3 = c:Lerp(WHITE, math.clamp(0.55 - lum(c), 0, 0.5))
+		end))
+	end
 
 	-- список вкладок
 	local list = create("Frame", {
@@ -1577,12 +1979,18 @@ function Window:_build(config: WindowConfig, player: Player)
 		Parent = sidebar,
 	})
 	drawPower(exitBtn)
-	self:_label(exitBtn, {
+	local exitLabel = self:_label(exitBtn, {
 		Text = "Выйти",
 		TextSize = 15,
 		Position = UDim2.fromOffset(36, 0),
 		Size = UDim2.new(1, -36, 1, 0),
 	}, "Muted")
+	exitBtn.MouseEnter:Connect(function()
+		tween(exitLabel, 0.18, { Position = UDim2.fromOffset(42, 0), TextColor3 = self.Theme.Text })
+	end)
+	exitBtn.MouseLeave:Connect(function()
+		tween(exitLabel, 0.18, { Position = UDim2.fromOffset(36, 0), TextColor3 = self.Theme.Muted })
+	end)
 	exitBtn.MouseButton1Click:Connect(function()
 		if config.OnExit then
 			config.OnExit()
@@ -1631,6 +2039,12 @@ function Window:_build(config: WindowConfig, player: Player)
 		Parent = searchHolder,
 	})
 	self.SearchBox = searchBox
+	searchBox.Focused:Connect(function()
+		tween(searchStroke, 0.2, { Color = self.Theme.Accent })
+	end)
+	searchBox.FocusLost:Connect(function()
+		tween(searchStroke, 0.2, { Color = self.Theme.Stroke })
+	end)
 	table.insert(self._conns, searchBox:GetPropertyChangedSignal("Text"):Connect(function()
 		self:_applySearch(searchBox.Text)
 	end))
@@ -1663,6 +2077,25 @@ function Window:_build(config: WindowConfig, player: Player)
 		Position = UDim2.fromScale(0.5, 0.5),
 	})
 	setIconColor(themeIcon, rgb(190, 190, 190))
+	self._themeIcon = themeIcon
+
+	local colorProp = themeIcon:IsA("ImageLabel") and "ImageColor3" or "TextColor3"
+	themeBtn.MouseEnter:Connect(function()
+		self._themeHover = true
+		self:_updateThemeGear()
+		tween(themeIcon, 0.15, { [colorProp] = WHITE })
+	end)
+	themeBtn.MouseLeave:Connect(function()
+		self._themeHover = false
+		self:_updateThemeGear()
+		tween(themeIcon, 0.15, { [colorProp] = rgb(190, 190, 190) })
+	end)
+	folderBtn.MouseEnter:Connect(function()
+		tween(folderIcon, 0.2, { Rotation = -12 }, Enum.EasingStyle.Back)
+	end)
+	folderBtn.MouseLeave:Connect(function()
+		tween(folderIcon, 0.2, { Rotation = 0 }, Enum.EasingStyle.Back)
+	end)
 
 	local topLine = create("Frame", {
 		BorderSizePixel = 0,
@@ -1691,6 +2124,7 @@ function Window:_build(config: WindowConfig, player: Player)
 	local configsTab = self:_addTab("Configs", nil, "Другие", "list", true)
 	local themesTab = self:_addTab("Themes", nil, "Другие", "grid", true)
 	self._themesPage = themesTab.Page
+	self._themesTab = themesTab
 	self:_buildConfigs(configsTab.Page)
 	self:_renderThemes()
 
