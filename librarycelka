@@ -32,6 +32,7 @@ local RunService = game:GetService("RunService")
 local WHITE = Color3.new(1, 1, 1)
 local FONT_BOLD = Enum.Font.GothamBold
 local FONT_MED = Enum.Font.GothamMedium
+local makeDraggable -- определяется ниже (нужен и Window, и Module)
 
 ----------------------------------------------------------------------
 -- Типы публичного API (аннотации границ; в рантайме не проверяются)
@@ -475,10 +476,6 @@ function Window:_show(page: any)
 		page.Position = UDim2.fromOffset(0, 14)
 		tween(page, 0.28, { Position = UDim2.fromOffset(0, 0) }, Enum.EasingStyle.Quint)
 	end
-	for _, mod in ipairs(self.Modules) do
-		mod._gearOpen = (mod.SettingsPage ~= nil and mod.SettingsPage == page)
-		mod:_updateGear()
-	end
 	self:_updateThemeGear()
 end
 
@@ -711,12 +708,25 @@ function Window:_row(parent: Instance, height: number, order: number, clickable:
 	self:_themeProp(row, "BackgroundColor3", "Field")
 	local stroke = create("UIStroke", { Thickness = 1, Parent = row })
 	self:_themeProp(stroke, "Color", "Stroke")
+	local flat = (parent:GetAttribute("Flat") == true)
+	if flat then
+		row.BackgroundTransparency = 1
+		stroke.Transparency = 1
+	end
 	if clickable then
 		row.MouseEnter:Connect(function()
-			tween(stroke, 0.15, { Color = rgb(78, 78, 78) })
+			if flat then
+				tween(stroke, 0.15, { Transparency = 0.55 })
+			else
+				tween(stroke, 0.15, { Color = rgb(78, 78, 78) })
+			end
 		end)
 		row.MouseLeave:Connect(function()
-			tween(stroke, 0.15, { Color = self.Theme.Stroke })
+			if flat then
+				tween(stroke, 0.15, { Transparency = 1 })
+			else
+				tween(stroke, 0.15, { Color = self.Theme.Stroke })
+			end
 		end)
 	end
 	return row
@@ -892,7 +902,7 @@ function Window:_createModule(tab: any, cfg: ModuleConfig): any
 		mod:Toggle()
 	end)
 	gear.MouseButton1Click:Connect(function()
-		mod:OpenSettings()
+		mod:SetSettingsOpen(not (mod._panelOpen == true))
 	end)
 	gear.MouseEnter:Connect(function()
 		mod._gearHover = true
@@ -1001,59 +1011,128 @@ function Module:_nextOrder(): number
 end
 
 function Module:_ensureSettings(): any
-	if self.SettingsPage then
-		return self.SettingsPage
+	if self.SettingsBody then
+		return self.SettingsBody
 	end
 	local win = self.Window
-	local page = win:_newScroll("list")
-	page.Name = "Settings_" .. self.Name
-	self.SettingsPage = page
+	local PW = 236
 
-	local header = create("Frame", {
-		BackgroundTransparency = 1,
-		Size = UDim2.new(1, 0, 0, 32),
-		LayoutOrder = 0,
-		Parent = page,
-	})
-	local back = create("TextButton", {
-		Text = "‹  Назад",
-		Font = FONT_BOLD,
-		TextSize = 13,
-		AutoButtonColor = false,
+	local panel = create("CanvasGroup", {
+		Name = "Settings_" .. self.Name,
 		BorderSizePixel = 0,
-		Position = UDim2.fromOffset(0, 2),
-		Size = UDim2.fromOffset(84, 28),
+		Size = UDim2.fromOffset(PW, 140),
+		GroupTransparency = 1,
+		Visible = false,
+		Parent = win.Gui,
+	})
+	corner(panel, 12)
+	win:_themeProp(panel, "BackgroundColor3", "Background")
+	local pStroke = create("UIStroke", { Thickness = 1, Transparency = 0.4, Parent = panel })
+	win:_themeProp(pStroke, "Color", "Stroke")
+	local pScale = create("UIScale", { Scale = win._baseScale * 0.92, Parent = panel })
+
+	-- шапка: шестерёнка | название | крестик
+	local header = create("Frame", {
+		BorderSizePixel = 0,
+		BackgroundColor3 = WHITE,
+		Size = UDim2.new(1, 0, 0, 36),
+		Parent = panel,
+	})
+	win:_gradient(header, 0)
+	create("TextLabel", {
+		BackgroundTransparency = 1,
+		Text = self.Name,
+		Font = FONT_BOLD,
+		TextSize = 15,
+		TextColor3 = WHITE,
+		TextStrokeTransparency = 0.85,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		Position = UDim2.fromOffset(40, 0),
+		Size = UDim2.new(1, -80, 1, 0),
 		Parent = header,
 	})
-	corner(back, 6)
-	win:_themeProp(back, "BackgroundColor3", "Field")
-	win:_themeProp(back, "TextColor3", "Text")
-	win:_label(header, {
-		Text = self.Name,
-		TextSize = 17,
-		Position = UDim2.fromOffset(96, 0),
-		Size = UDim2.new(1, -96, 1, 0),
+	local headIcon = makeIcon(header, Celestial.Icons.Gear, 15, {
+		AnchorPoint = Vector2.new(0, 0.5),
+		Position = UDim2.new(0, 12, 0.5, 0),
 	})
-	local backScale = create("UIScale", { Parent = back })
-	back.MouseEnter:Connect(function()
-		tween(backScale, 0.12, { Scale = 1.06 })
+	setIconColor(headIcon, WHITE)
+
+	local closeBtn = create("TextButton", {
+		Text = "",
+		AutoButtonColor = false,
+		BackgroundTransparency = 1,
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -8, 0.5, 0),
+		Size = UDim2.fromOffset(26, 26),
+		Parent = header,
+	})
+	for _, rot in ipairs({ 45, -45 }) do
+		create("Frame", {
+			BackgroundColor3 = WHITE,
+			BorderSizePixel = 0,
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromScale(0.5, 0.5),
+			Size = UDim2.fromOffset(14, 2),
+			Rotation = rot,
+			Parent = closeBtn,
+		})
+	end
+	closeBtn.MouseEnter:Connect(function()
+		tween(closeBtn, 0.2, { Rotation = 90 }, Enum.EasingStyle.Back)
 	end)
-	back.MouseLeave:Connect(function()
-		tween(backScale, 0.12, { Scale = 1 })
+	closeBtn.MouseLeave:Connect(function()
+		tween(closeBtn, 0.2, { Rotation = 0 }, Enum.EasingStyle.Back)
 	end)
-	back.MouseButton1Click:Connect(function()
-		if win._searching then
-			win:_show(win.SearchPage)
-		elseif win.CurrentTab then
-			win:_show(win.CurrentTab.Page)
+	closeBtn.MouseButton1Click:Connect(function()
+		self:SetSettingsOpen(false)
+	end)
+
+	makeDraggable(win, header, panel)
+	panel.InputBegan:Connect(function(input)
+		if isPress(input) then
+			win:_raisePanel(panel)
 		end
 	end)
 
+	-- тело со скроллом
+	local body = create("ScrollingFrame", {
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		Position = UDim2.fromOffset(0, 36),
+		Size = UDim2.new(1, 0, 1, -36),
+		CanvasSize = UDim2.new(),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		ScrollBarThickness = 3,
+		ScrollingDirection = Enum.ScrollingDirection.Y,
+		Parent = panel,
+	})
+	win:_themeProp(body, "ScrollBarImageColor3", "Accent")
+	body:SetAttribute("Flat", true)
+	create("UIPadding", {
+		PaddingLeft = UDim.new(0, 12),
+		PaddingRight = UDim.new(0, 14),
+		PaddingTop = UDim.new(0, 10),
+		PaddingBottom = UDim.new(0, 12),
+		Parent = body,
+	})
+	local layout = create("UIListLayout", {
+		Padding = UDim.new(0, 8),
+		SortOrder = Enum.SortOrder.LayoutOrder,
+		Parent = body,
+	})
+	layout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+		local h = layout.AbsoluteContentSize.Y + 36 + 22
+		panel.Size = UDim2.fromOffset(PW, math.clamp(h, 110, 330))
+	end)
+
+	self.Panel = panel
+	self._panelScale = pScale
+	self.SettingsBody = body
 	self.Gear.Visible = true
-	return page
+	return body
 end
 
--- Шестерёнка: наведение -45°, настройки открыты -180°, закрыты -> обратно на 0°
+-- Шестерёнка: наведение -45°, панель открыта -180°, закрыта -> обратно на 0°
 function Module:_updateGear()
 	local icon = self.GearIcon
 	if not icon then
@@ -1068,20 +1147,78 @@ function Module:_updateGear()
 	tween(icon, open and 0.45 or 0.25, { Rotation = target }, open and Enum.EasingStyle.Quint or Enum.EasingStyle.Quad)
 end
 
+function Module:SetSettingsOpen(state: boolean)
+	if not self.Panel then
+		return
+	end
+	state = (state == true)
+	if (self._panelOpen == true) == state then
+		return
+	end
+	self._panelOpen = state
+	self._gearOpen = state
+	self:_updateGear()
+	self:_applyPanel()
+end
+
 function Module:OpenSettings()
-	if not self.SettingsPage then
+	self:SetSettingsOpen(true)
+end
+
+-- показывает/прячет панель с учётом видимости главного окна
+function Module:_applyPanel()
+	local panel = self.Panel
+	if not panel then
 		return
 	end
 	local win = self.Window
-	self._gearOpen = true
-	self:_updateGear()
-	-- даём шестерёнке провернуться, потом показываем страницу
-	task.delay(0.32, function()
-		if self._gearOpen then
-			win:_show(self.SettingsPage)
-			self.SettingsPage.CanvasPosition = Vector2.zero
+	local want = (self._panelOpen == true) and win._visible
+	if want == (self._panelShown == true) then
+		return
+	end
+	self._panelShown = want
+	local scale = self._panelScale
+	if want then
+		if not self._panelPlaced then
+			self._panelPlaced = true
+			local mp = win.Main.AbsolutePosition
+			local ms = win.Main.AbsoluteSize
+			local x = mp.X - 236 * win._baseScale - 12
+			if x < 8 then
+				x = mp.X + ms.X + 12
+			end
+			panel.Position = UDim2.fromOffset(x, mp.Y)
 		end
-	end)
+		panel.Visible = true
+		win:_raisePanel(panel)
+		tween(panel, 0.25, { GroupTransparency = 0 })
+		tween(scale, 0.3, { Scale = win._baseScale }, Enum.EasingStyle.Back)
+	else
+		local t = tween(panel, 0.18, { GroupTransparency = 1 })
+		tween(scale, 0.18, { Scale = win._baseScale * 0.92 })
+		t.Completed:Once(function()
+			if not self._panelShown then
+				panel.Visible = false
+			end
+		end)
+	end
+end
+
+function Module:AddSection(text: string)
+	local win = self.Window
+	local body = self:_ensureSettings()
+	win:_label(body, {
+		Text = tostring(text),
+		TextSize = 13,
+		TextXAlignment = Enum.TextXAlignment.Center,
+		Size = UDim2.new(1, 0, 0, 24),
+		LayoutOrder = self:_nextOrder(),
+	}, "Accent")
+end
+
+function Window:_raisePanel(panel: any)
+	self._zCounter = (self._zCounter or 1) + 1
+	panel.ZIndex = self._zCounter
 end
 
 ----------------------------------------------------------------------
@@ -1096,13 +1233,15 @@ function Module:AddToggle(cfg: { Name: string, Default: boolean?, Callback: ((bo
 	local row = win:_row(page, 38, self:_nextOrder(), true)
 	win:_label(row, {
 		Text = cfg.Name,
-		Position = UDim2.fromOffset(14, 0),
-		Size = UDim2.new(1, -70, 1, 0),
+		TextSize = 12,
+		TextWrapped = true,
+		Position = UDim2.fromOffset(2, 0),
+		Size = UDim2.new(1, -52, 1, 0),
 	})
 	local track = create("Frame", {
 		BorderSizePixel = 0,
 		AnchorPoint = Vector2.new(1, 0.5),
-		Position = UDim2.new(1, -12, 0.5, 0),
+		Position = UDim2.new(1, -2, 0.5, 0),
 		Size = UDim2.fromOffset(38, 20),
 		Parent = row,
 	})
@@ -1183,21 +1322,23 @@ function Module:AddSlider(cfg: { Name: string, Min: number?, Max: number?, Defau
 	local row = win:_row(page, 52, self:_nextOrder(), false)
 	win:_label(row, {
 		Text = cfg.Name,
-		Position = UDim2.fromOffset(14, 6),
-		Size = UDim2.new(0.6, -14, 0, 18),
+		TextSize = 12,
+		Position = UDim2.fromOffset(2, 6),
+		Size = UDim2.new(0.6, -2, 0, 18),
 	})
 	local valueLbl = win:_label(row, {
 		Text = "",
 		TextXAlignment = Enum.TextXAlignment.Right,
+		TextSize = 12,
 		Position = UDim2.new(0.6, 0, 0, 6),
-		Size = UDim2.new(0.4, -14, 0, 18),
+		Size = UDim2.new(0.4, -2, 0, 18),
 	}, "SubText")
 
 	local track = create("Frame", {
 		BorderSizePixel = 0,
 		BackgroundColor3 = rgb(40, 40, 40),
-		Position = UDim2.fromOffset(14, 36),
-		Size = UDim2.new(1, -28, 0, 6),
+		Position = UDim2.fromOffset(2, 36),
+		Size = UDim2.new(1, -4, 0, 6),
 		Parent = row,
 	})
 	corner(track, 3)
@@ -1232,8 +1373,8 @@ function Module:AddSlider(cfg: { Name: string, Min: number?, Max: number?, Defau
 
 	local hit = create("Frame", {
 		BackgroundTransparency = 1,
-		Position = UDim2.fromOffset(14, 28),
-		Size = UDim2.new(1, -28, 0, 22),
+		Position = UDim2.fromOffset(2, 28),
+		Size = UDim2.new(1, -4, 0, 22),
 		Parent = row,
 	})
 	hit.InputBegan:Connect(function(input)
@@ -1667,6 +1808,9 @@ function Window:SetVisible(state: boolean)
 			end
 		end)
 	end
+	for _, mod in ipairs(self.Modules) do
+		mod:_applyPanel()
+	end
 end
 
 function Window:Toggle()
@@ -1707,7 +1851,8 @@ function Window:SetLogo(assetId: string?)
 	local has = type(assetId) == "string" and assetId ~= ""
 	self._logoImg.Image = has and assetId or ""
 	self._logoImg.Visible = has
-	self._logoPlaceholder.Visible = not has
+	self._logoPlaceholder.Visible = true -- градиентная подложка под иконкой всегда
+	self._logoLetter.Visible = not has
 end
 
 function Window:Notify(title: string, text: string?, duration: number?)
@@ -1782,7 +1927,7 @@ function Window:Destroy()
 	end
 end
 
-local function makeDraggable(win: any, handle: GuiObject, target: GuiObject)
+function makeDraggable(win: any, handle: GuiObject, target: GuiObject)
 	handle.InputBegan:Connect(function(input)
 		if not isPress(input) then
 			return
@@ -1841,6 +1986,7 @@ function Window:_build(config: WindowConfig, player: Player)
 		Position = UDim2.new(1, -16, 0, 16),
 		Size = UDim2.fromOffset(270, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
+		ZIndex = 10000,
 		Parent = gui,
 	})
 	create("UIListLayout", { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder, Parent = toasts })
@@ -1896,13 +2042,15 @@ function Window:_build(config: WindowConfig, player: Player)
 	corner(logo, 12)
 	local logoImg = create("ImageLabel", {
 		BackgroundTransparency = 1,
-		Size = UDim2.fromScale(1, 1),
-		ScaleType = Enum.ScaleType.Crop,
+		ScaleType = Enum.ScaleType.Fit,
 		Image = "",
 		Visible = false,
+		ZIndex = 2,
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.new(1, -8, 1, -8),
 		Parent = logo,
 	})
-	corner(logoImg, 12)
 
 	-- заглушка (градиент + первая буква), пока не задан ассет логотипа
 	local titleText = config.Title or "Celestial"
@@ -1915,7 +2063,7 @@ function Window:_build(config: WindowConfig, player: Player)
 	})
 	corner(logoPlaceholder, 12)
 	self:_gradient(logoPlaceholder, 45)
-	create("TextLabel", {
+	local logoLetter = create("TextLabel", {
 		BackgroundTransparency = 1,
 		Text = string.upper(firstChar),
 		Font = FONT_BOLD,
@@ -1929,6 +2077,7 @@ function Window:_build(config: WindowConfig, player: Player)
 	self:_gradient(logoStroke, 45)
 	self._logoImg = logoImg
 	self._logoPlaceholder = logoPlaceholder
+	self._logoLetter = logoLetter
 	self:SetLogo(config.Logo)
 
 	local titleLabel = create("TextLabel", {
