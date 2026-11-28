@@ -1,0 +1,1746 @@
+--!nonstrict
+--[[
+	CelestialLib — UI-библиотека меню в стиле Celestial (Luau, Roblox)
+	Тип скрипта: ModuleScript. Использовать ТОЛЬКО из LocalScript (это чисто интерфейс).
+
+	API:
+		local Celestial = require(path.to.CelestialLib)
+		local win = Celestial.new({ Title = "Celestial", ToggleKey = Enum.KeyCode.RightShift })
+		local tab = win:AddTab("Combat", nil, "Основные")
+		local mod = tab:AddModule({ Name = "Attack Aura", Description = "...", Enabled = false,
+			Bind = Enum.KeyCode.R, Callback = function(on) end })
+		mod:AddToggle({ Name = "...", Default = true, Callback = function(v) end })
+		mod:AddSlider({ Name = "...", Min = 1, Max = 6, Default = 3, Step = 0.1, Suffix = "м", Callback = function(v) end })
+		mod:AddDropdown({ Name = "...", Options = {"A","B"}, Default = "A", Callback = function(v) end })
+		win:SetTheme("Ocean") / win:AddTheme({...}) / win:GetConfig() / win:LoadConfig(data)
+		win:SetVisible(true) / win:Toggle() / win:Destroy()
+
+	Важно: Callback'и — клиентская логика UI. Любой геймплей (здоровье, валюта, урон)
+	должен проверяться на сервере; клиенту доверять нельзя.
+]]
+
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local Lighting = game:GetService("Lighting")
+local HttpService = game:GetService("HttpService")
+
+local WHITE = Color3.new(1, 1, 1)
+local FONT_BOLD = Enum.Font.GothamBold
+local FONT_MED = Enum.Font.GothamMedium
+
+----------------------------------------------------------------------
+-- Типы публичного API (аннотации границ; в рантайме не проверяются)
+----------------------------------------------------------------------
+export type Theme = {
+	Name: string,
+	Accent: Color3,
+	Accent2: Color3,
+	Background: Color3,
+	Surface: Color3,
+	Field: Color3,
+	Stroke: Color3,
+	Text: Color3,
+	SubText: Color3,
+	Muted: Color3,
+}
+
+export type WindowConfig = {
+	Title: string?,
+	Logo: string?,
+	Size: Vector2?,
+	ToggleKey: Enum.KeyCode?,
+	Blur: boolean?,
+	Theme: string?,
+	Parent: Instance?,
+	OnExit: (() -> ())?,
+}
+
+export type ModuleConfig = {
+	Name: string,
+	Description: string?,
+	Enabled: boolean?,
+	Bind: Enum.KeyCode?,
+	Callback: ((enabled: boolean) -> ())?,
+}
+
+----------------------------------------------------------------------
+-- Утилиты
+----------------------------------------------------------------------
+local function rgb(r: number, g: number, b: number): Color3
+	return Color3.fromRGB(r, g, b)
+end
+
+local function create(className: string, props: { [string]: any }): any
+	local inst = Instance.new(className)
+	for key, value in pairs(props) do
+		if key ~= "Parent" then
+			inst[key] = value
+		end
+	end
+	if props.Parent then
+		inst.Parent = props.Parent
+	end
+	return inst
+end
+
+local function corner(parent: Instance, radius: number): any
+	return create("UICorner", { CornerRadius = UDim.new(0, radius), Parent = parent })
+end
+
+local function tween(inst: Instance, time: number, props: { [string]: any }, style: Enum.EasingStyle?, dir: Enum.EasingDirection?): Tween
+	local t = TweenService:Create(inst, TweenInfo.new(time, style or Enum.EasingStyle.Quad, dir or Enum.EasingDirection.Out), props)
+	t:Play()
+	return t
+end
+
+local function isPress(input: InputObject): boolean
+	return input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch
+end
+
+local function isMove(input: InputObject): boolean
+	return input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch
+end
+
+local function trim(s: string): string
+	local out = string.gsub(s, "^%s*(.-)%s*$", "%1")
+	return out
+end
+
+local function keyFromName(name: string): Enum.KeyCode?
+	for _, item in ipairs(Enum.KeyCode:GetEnumItems()) do
+		if item.Name == name then
+			return item
+		end
+	end
+	return nil
+end
+
+-- Иконка: "rbxassetid://..." -> ImageLabel, иначе текстовый глиф.
+local function makeIcon(parent: Instance, icon: string, size: number, extra: { [string]: any }?): any
+	local inst
+	if string.sub(icon, 1, 3) == "rbx" then
+		inst = create("ImageLabel", {
+			BackgroundTransparency = 1,
+			Image = icon,
+			Size = UDim2.fromOffset(size, size),
+			Parent = nil,
+		})
+	else
+		inst = create("TextLabel", {
+			BackgroundTransparency = 1,
+			Text = icon,
+			Font = FONT_BOLD,
+			TextSize = size,
+			Size = UDim2.fromOffset(size + 6, size + 6),
+			Parent = nil,
+		})
+	end
+	if extra then
+		for key, value in pairs(extra) do
+			inst[key] = value
+		end
+	end
+	inst.Parent = parent
+	return inst
+end
+
+local function setIconColor(inst: any, color: Color3)
+	if inst:IsA("ImageLabel") then
+		inst.ImageColor3 = color
+	else
+		inst.TextColor3 = color
+	end
+end
+
+-- Иконки по умолчанию — текстовые глифы. Можно заменить на rbxassetid://...
+local Celestial = {}
+Celestial.Icons = {
+	Combat = "◎",
+	Movement = "➤",
+	Render = "◉",
+	Player = "☻",
+	Util = "⚒",
+	Configs = "▤",
+	Themes = "✿",
+	Gear = "⚙",
+	Bind = "📎",
+}
+
+-- Нарисованные из примитивов иконки (не зависят от шрифта)
+local function drawMagnifier(parent: Instance)
+	local holder = create("Frame", { BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 8), Size = UDim2.fromOffset(20, 20), Parent = parent })
+	local ring = create("Frame", { BackgroundTransparency = 1, Size = UDim2.fromOffset(12, 12), Parent = holder })
+	corner(ring, 6)
+	create("UIStroke", { Thickness = 2, Color = WHITE, Parent = ring })
+	create("Frame", {
+		BackgroundColor3 = WHITE,
+		BorderSizePixel = 0,
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromOffset(15, 15),
+		Size = UDim2.fromOffset(2, 7),
+		Rotation = -45,
+		Parent = holder,
+	})
+end
+
+local function drawFolder(parent: Instance, color: Color3): any
+	local holder = create("Frame", { BackgroundTransparency = 1, Size = UDim2.fromOffset(22, 18), Parent = parent })
+	local tab = create("Frame", { BackgroundColor3 = color, BorderSizePixel = 0, Size = UDim2.fromOffset(10, 6), Parent = holder })
+	corner(tab, 2)
+	local body = create("Frame", { BackgroundColor3 = color, BorderSizePixel = 0, Position = UDim2.fromOffset(0, 3), Size = UDim2.fromOffset(22, 15), Parent = holder })
+	corner(body, 3)
+	return holder
+end
+
+local function drawPower(parent: Instance)
+	local dark = rgb(14, 14, 14)
+	local disc = create("Frame", {
+		BackgroundColor3 = rgb(190, 190, 190),
+		BorderSizePixel = 0,
+		AnchorPoint = Vector2.new(0, 0.5),
+		Position = UDim2.new(0, 0, 0.5, 0),
+		Size = UDim2.fromOffset(26, 26),
+		Parent = parent,
+	})
+	corner(disc, 13)
+	local ring = create("Frame", {
+		BackgroundTransparency = 1,
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.55),
+		Size = UDim2.fromOffset(12, 12),
+		Parent = disc,
+	})
+	corner(ring, 6)
+	create("UIStroke", { Thickness = 2, Color = dark, Parent = ring })
+	create("Frame", {
+		BackgroundColor3 = dark,
+		BorderSizePixel = 0,
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.3),
+		Size = UDim2.fromOffset(2, 8),
+		Parent = disc,
+	})
+end
+
+----------------------------------------------------------------------
+-- Темы
+----------------------------------------------------------------------
+local BASE_THEME = {
+	Background = rgb(12, 12, 12),
+	Surface = rgb(13, 13, 13),
+	Field = rgb(17, 17, 17),
+	Stroke = rgb(38, 38, 38),
+	Text = rgb(255, 255, 255),
+	SubText = rgb(208, 208, 208),
+	Muted = rgb(165, 165, 165),
+}
+
+local function makeTheme(name: string, accent: Color3, accent2: Color3, overrides: { [string]: any }?): Theme
+	local theme = { Name = name, Accent = accent, Accent2 = accent2 }
+	for key, value in pairs(BASE_THEME) do
+		theme[key] = value
+	end
+	if overrides then
+		for key, value in pairs(overrides) do
+			theme[key] = value
+		end
+	end
+	return theme
+end
+
+Celestial.Themes = {
+	makeTheme("Celestial", rgb(228, 58, 88), rgb(58, 118, 232)),
+	makeTheme("Ocean", rgb(0, 194, 203), rgb(60, 90, 235)),
+	makeTheme("Sunset", rgb(255, 128, 56), rgb(214, 40, 120)),
+	makeTheme("Emerald", rgb(40, 200, 120), rgb(20, 120, 200)),
+	makeTheme("Violet", rgb(176, 84, 240), rgb(80, 92, 240)),
+	makeTheme("Mono", rgb(236, 236, 236), rgb(112, 112, 124)),
+}
+
+----------------------------------------------------------------------
+-- Классы
+----------------------------------------------------------------------
+local Window = {}
+Window.__index = Window
+local Tab = {}
+Tab.__index = Tab
+local Module = {}
+Module.__index = Module
+
+----------------------------------------------------------------------
+-- Window: тематизация
+----------------------------------------------------------------------
+function Window:_bind(fn: (Theme) -> ())
+	table.insert(self._themed, fn)
+	fn(self.Theme)
+end
+
+function Window:_themeProp(inst: Instance, prop: string, key: string)
+	self:_bind(function(theme)
+		inst[prop] = theme[key]
+	end)
+end
+
+function Window:_gradient(parent: Instance, rotation: number?): any
+	local grad = create("UIGradient", { Rotation = rotation or 0, Parent = parent })
+	self:_bind(function(theme)
+		grad.Color = ColorSequence.new(theme.Accent, theme.Accent2)
+	end)
+	return grad
+end
+
+function Window:_label(parent: Instance, props: { [string]: any }, colorKey: string?): any
+	local base = {
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		Font = FONT_BOLD,
+		TextSize = 14,
+		Text = "",
+		TextXAlignment = Enum.TextXAlignment.Left,
+	}
+	for key, value in pairs(props) do
+		base[key] = value
+	end
+	base.Parent = parent
+	local lbl = create("TextLabel", base)
+	self:_themeProp(lbl, "TextColor3", colorKey or "Text")
+	return lbl
+end
+
+function Window:_findTheme(nameOrTheme: any): Theme?
+	if type(nameOrTheme) == "table" then
+		return nameOrTheme
+	end
+	if type(nameOrTheme) == "string" then
+		for _, theme in ipairs(self.ThemeList) do
+			if theme.Name == nameOrTheme then
+				return theme
+			end
+		end
+	end
+	return nil
+end
+
+function Window:SetTheme(nameOrTheme: string | Theme): boolean
+	local theme = self:_findTheme(nameOrTheme)
+	if not theme then
+		return false
+	end
+	self.Theme = theme
+	for _, fn in ipairs(self._themed) do
+		fn(theme)
+	end
+	return true
+end
+
+function Window:AddTheme(theme: { [string]: any })
+	assert(type(theme) == "table" and type(theme.Name) == "string", "AddTheme: Name (string) required")
+	assert(typeof(theme.Accent) == "Color3" and typeof(theme.Accent2) == "Color3", "AddTheme: Accent and Accent2 (Color3) required")
+	local full = makeTheme(theme.Name, theme.Accent, theme.Accent2, theme)
+	for i, existing in ipairs(self.ThemeList) do
+		if existing.Name == full.Name then
+			table.remove(self.ThemeList, i)
+			break
+		end
+	end
+	table.insert(self.ThemeList, full)
+	self:_renderThemes()
+	return full
+end
+
+----------------------------------------------------------------------
+-- Window: страницы, вкладки
+----------------------------------------------------------------------
+function Window:_newScroll(kind: string): any
+	local sf = create("ScrollingFrame", {
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		Size = UDim2.fromScale(1, 1),
+		CanvasSize = UDim2.new(),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		ScrollBarThickness = 2,
+		ScrollingDirection = Enum.ScrollingDirection.Y,
+		Visible = false,
+		Parent = self._pages,
+	})
+	self:_themeProp(sf, "ScrollBarImageColor3", "Stroke")
+	create("UIPadding", {
+		PaddingLeft = UDim.new(0, 14),
+		PaddingRight = UDim.new(0, 30),
+		PaddingTop = UDim.new(0, 12),
+		PaddingBottom = UDim.new(0, 14),
+		Parent = sf,
+	})
+	if kind == "grid" then
+		create("UIGridLayout", {
+			CellSize = UDim2.fromOffset(self._cellW, 62),
+			CellPadding = UDim2.fromOffset(14, 12),
+			SortOrder = Enum.SortOrder.LayoutOrder,
+			Parent = sf,
+		})
+	else
+		create("UIListLayout", {
+			Padding = UDim.new(0, 10),
+			SortOrder = Enum.SortOrder.LayoutOrder,
+			Parent = sf,
+		})
+	end
+	table.insert(self._allPages, sf)
+	return sf
+end
+
+function Window:_show(page: any)
+	for _, p in ipairs(self._allPages) do
+		p.Visible = (p == page)
+	end
+	self._activePage = page
+end
+
+function Window:_section(name: string): any
+	local sec = self._sections[name]
+	if sec then
+		return sec
+	end
+	self._sectionCount += 1
+	sec = { index = self._sectionCount, count = 0 }
+	self._sections[name] = sec
+	if sec.index > 1 then
+		create("Frame", {
+			BackgroundTransparency = 1,
+			Size = UDim2.new(1, 0, 0, 0),
+			LayoutOrder = sec.index * 1000 - 1,
+			Parent = self._list,
+		})
+	end
+	local lbl = self:_label(self._list, {
+		Text = name,
+		TextSize = 11,
+		Size = UDim2.new(1, 0, 0, 16),
+		LayoutOrder = sec.index * 1000,
+	}, "Muted")
+	create("UIPadding", { PaddingLeft = UDim.new(0, 2), Parent = lbl })
+	return sec
+end
+
+function Window:_addTab(name: string, icon: string?, sectionName: string, kind: string, builtin: boolean): any
+	local sec = self:_section(sectionName)
+	sec.count += 1
+
+	local tab = setmetatable({ Window = self, Name = name, Modules = {}, Builtin = builtin }, Tab)
+
+	local btn = create("TextButton", {
+		Name = name,
+		Text = "",
+		AutoButtonColor = false,
+		BorderSizePixel = 0,
+		BackgroundColor3 = WHITE,
+		BackgroundTransparency = 1,
+		Size = UDim2.new(1, 0, 0, 44),
+		LayoutOrder = sec.index * 1000 + sec.count,
+		Parent = self._list,
+	})
+	corner(btn, 8)
+	self:_gradient(btn, 0)
+
+	local iconInst = makeIcon(btn, icon or Celestial.Icons[name] or "●", 22, {
+		AnchorPoint = Vector2.new(0, 0.5),
+		Position = UDim2.new(0, 10, 0.5, 0),
+	})
+	local lbl = create("TextLabel", {
+		BackgroundTransparency = 1,
+		Text = name,
+		Font = FONT_BOLD,
+		TextSize = 16,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		Position = UDim2.fromOffset(42, 0),
+		Size = UDim2.new(1, -42, 1, 0),
+		Parent = btn,
+	})
+
+	tab.Button = btn
+	tab.Icon = iconInst
+	tab.Label = lbl
+	tab.Page = self:_newScroll(kind)
+
+	btn.MouseButton1Click:Connect(function()
+		self:_selectTab(tab)
+	end)
+
+	table.insert(self.Tabs, tab)
+	if not self.CurrentTab and not builtin then
+		self:_selectTab(tab)
+	else
+		self:_refreshTabs(false)
+	end
+	return tab
+end
+
+function Window:AddTab(name: string, icon: string?, section: string?): any
+	assert(type(name) == "string" and name ~= "", "AddTab: name (string) required")
+	return self:_addTab(name, icon, section or "Основные", "grid", false)
+end
+
+function Window:_refreshTabs(animate: boolean)
+	local theme = self.Theme
+	for _, t in ipairs(self.Tabs) do
+		local active = (t == self.CurrentTab)
+		local color = active and theme.Text or theme.Muted
+		if animate then
+			tween(t.Button, 0.2, { BackgroundTransparency = active and 0 or 1 })
+			tween(t.Label, 0.2, { TextColor3 = color })
+		else
+			t.Button.BackgroundTransparency = active and 0 or 1
+			t.Label.TextColor3 = color
+		end
+		setIconColor(t.Icon, color)
+	end
+end
+
+function Window:_selectTab(tab: any)
+	self.CurrentTab = tab
+	if self.SearchBox.Text ~= "" then
+		self.SearchBox.Text = "" -- сработает _applySearch("")
+	end
+	self:_refreshTabs(true)
+	self:_show(tab.Page)
+	tab.Page.CanvasPosition = Vector2.zero
+end
+
+function Tab:AddModule(cfg: ModuleConfig): any
+	return self.Window:_createModule(self, cfg)
+end
+
+----------------------------------------------------------------------
+-- Window: поиск
+----------------------------------------------------------------------
+function Window:_applySearch(raw: string)
+	local q = string.lower(trim(raw))
+	if q == "" then
+		if self._searching then
+			self._searching = false
+			for _, mod in ipairs(self.Modules) do
+				mod.Card.Parent = mod.Tab.Page
+			end
+			if self.CurrentTab then
+				self:_show(self.CurrentTab.Page)
+			end
+		end
+		return
+	end
+	self._searching = true
+	for _, mod in ipairs(self.Modules) do
+		local hit = string.find(string.lower(mod.Name), q, 1, true) ~= nil
+			or string.find(string.lower(mod.Description), q, 1, true) ~= nil
+		mod.Card.Parent = hit and self.SearchPage or mod.Tab.Page
+	end
+	self.SearchPage.CanvasPosition = Vector2.zero
+	self:_show(self.SearchPage)
+end
+
+----------------------------------------------------------------------
+-- Window: карточки / строки / кнопки
+----------------------------------------------------------------------
+function Window:_makeCard(parent: Instance, order: number)
+	local card = create("TextButton", {
+		Text = "",
+		AutoButtonColor = false,
+		BorderSizePixel = 0,
+		Size = UDim2.fromOffset(self._cellW, 62),
+		LayoutOrder = order,
+		Parent = parent,
+	})
+	corner(card, 8)
+	self:_themeProp(card, "BackgroundColor3", "Surface")
+	local stroke = create("UIStroke", { Thickness = 1, Parent = card })
+	self:_themeProp(stroke, "Color", "Stroke")
+	local fill = create("Frame", {
+		Name = "Fill",
+		BackgroundColor3 = WHITE,
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		Size = UDim2.fromScale(1, 1),
+		Parent = card,
+	})
+	corner(fill, 8)
+	return card, fill, stroke
+end
+
+function Window:_row(parent: Instance, height: number, order: number, clickable: boolean?): any
+	local props = {
+		BorderSizePixel = 0,
+		Size = UDim2.new(1, 0, 0, height),
+		LayoutOrder = order,
+		Parent = parent,
+	}
+	local row
+	if clickable then
+		props.Text = ""
+		props.AutoButtonColor = false
+		row = create("TextButton", props)
+	else
+		row = create("Frame", props)
+	end
+	corner(row, 8)
+	self:_themeProp(row, "BackgroundColor3", "Field")
+	local stroke = create("UIStroke", { Thickness = 1, Parent = row })
+	self:_themeProp(stroke, "Color", "Stroke")
+	return row
+end
+
+function Window:_button(parent: Instance, text: string, pos: UDim2, anchor: Vector2, size: UDim2): any
+	local btn = create("TextButton", {
+		Text = text,
+		Font = FONT_BOLD,
+		TextSize = 12,
+		TextColor3 = WHITE,
+		AutoButtonColor = false,
+		BorderSizePixel = 0,
+		BackgroundColor3 = WHITE,
+		AnchorPoint = anchor,
+		Position = pos,
+		Size = size,
+		Parent = parent,
+	})
+	corner(btn, 6)
+	self:_gradient(btn, 0)
+	return btn
+end
+
+function Window:_textBox(parent: Instance, placeholder: string, pos: UDim2, size: UDim2): any
+	local box = create("TextBox", {
+		Text = "",
+		PlaceholderText = placeholder,
+		PlaceholderColor3 = rgb(140, 140, 140),
+		TextColor3 = WHITE,
+		Font = FONT_BOLD,
+		TextSize = 13,
+		ClearTextOnFocus = false,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		BorderSizePixel = 0,
+		Position = pos,
+		Size = size,
+		Parent = parent,
+	})
+	corner(box, 6)
+	self:_themeProp(box, "BackgroundColor3", "Background")
+	create("UIPadding", { PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10), Parent = box })
+	return box
+end
+
+----------------------------------------------------------------------
+-- Window: модули
+----------------------------------------------------------------------
+function Window:_createModule(tab: any, cfg: ModuleConfig): any
+	assert(type(cfg) == "table" and type(cfg.Name) == "string" and cfg.Name ~= "", "AddModule: cfg.Name (string) required")
+
+	self._moduleCounter += 1
+	local order = self._moduleCounter
+
+	local mod = setmetatable({
+		Window = self,
+		Tab = tab,
+		Name = cfg.Name,
+		Description = type(cfg.Description) == "string" and cfg.Description or "",
+		Enabled = false,
+		Bind = cfg.Bind,
+		Callback = cfg.Callback,
+		Options = {},
+		_optOrder = 0,
+	}, Module)
+
+	local card, fill, stroke = self:_makeCard(tab.Page, order)
+	card.Name = cfg.Name
+	self:_gradient(fill, (order % 2 == 0) and 195 or 15)
+
+	-- верхняя строка: имя + шестерёнка + бинд
+	local row = create("Frame", {
+		BackgroundTransparency = 1,
+		Position = UDim2.fromOffset(10, 6),
+		Size = UDim2.new(1, -20, 0, 20),
+		Parent = card,
+	})
+	create("UIListLayout", {
+		FillDirection = Enum.FillDirection.Horizontal,
+		VerticalAlignment = Enum.VerticalAlignment.Center,
+		Padding = UDim.new(0, 6),
+		SortOrder = Enum.SortOrder.LayoutOrder,
+		Parent = row,
+	})
+
+	self:_label(row, {
+		Text = cfg.Name,
+		TextSize = 16,
+		AutomaticSize = Enum.AutomaticSize.X,
+		Size = UDim2.fromOffset(0, 20),
+		LayoutOrder = 1,
+	})
+
+	local gear = create("TextButton", {
+		Name = "Gear",
+		Text = "",
+		AutoButtonColor = false,
+		BackgroundTransparency = 1,
+		Size = UDim2.fromOffset(16, 16),
+		LayoutOrder = 2,
+		Visible = false,
+		Parent = row,
+	})
+	local gearIcon = makeIcon(gear, Celestial.Icons.Gear, 15, {
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+	})
+	self:_bind(function(theme)
+		setIconColor(gearIcon, theme.Text)
+	end)
+
+	local clip = create("TextButton", {
+		Name = "Bind",
+		Text = "",
+		AutoButtonColor = false,
+		BackgroundTransparency = 1,
+		Size = UDim2.fromOffset(16, 16),
+		LayoutOrder = 3,
+		Parent = row,
+	})
+	local clipIcon = makeIcon(clip, Celestial.Icons.Bind, 14, {
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+	})
+	self:_bind(function(theme)
+		setIconColor(clipIcon, theme.Text)
+	end)
+
+	local bindLabel = self:_label(row, {
+		Text = "",
+		TextSize = 10,
+		AutomaticSize = Enum.AutomaticSize.X,
+		Size = UDim2.fromOffset(0, 16),
+		LayoutOrder = 4,
+		Visible = false,
+	}, "SubText")
+
+	self:_label(card, {
+		Text = mod.Description,
+		Font = FONT_MED,
+		TextSize = 10,
+		Position = UDim2.fromOffset(10, 29),
+		Size = UDim2.new(1, -20, 0, 28),
+		TextWrapped = true,
+		TextYAlignment = Enum.TextYAlignment.Top,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+	}, "SubText")
+
+	mod.Card = card
+	mod.Fill = fill
+	mod.Stroke = stroke
+	mod.Gear = gear
+	mod.BindLabel = bindLabel
+
+	card.MouseButton1Click:Connect(function()
+		mod:Toggle()
+	end)
+	gear.MouseButton1Click:Connect(function()
+		mod:OpenSettings()
+	end)
+	clip.MouseButton1Click:Connect(function()
+		mod:_beginBind()
+	end)
+	card.MouseEnter:Connect(function()
+		if not mod.Enabled then
+			tween(stroke, 0.12, { Color = rgb(74, 74, 74) })
+		end
+	end)
+	card.MouseLeave:Connect(function()
+		tween(stroke, 0.12, { Color = self.Theme.Stroke })
+	end)
+
+	table.insert(self.Modules, mod)
+	table.insert(tab.Modules, mod)
+
+	mod:SetBind(cfg.Bind)
+	if cfg.Enabled == true then
+		mod.Enabled = true
+		mod:_refresh(false)
+		if mod.Callback then
+			task.defer(mod.Callback, true)
+		end
+	end
+	return mod
+end
+
+function Module:_refresh(animate: boolean)
+	local on = self.Enabled
+	local fillT = on and 0 or 1
+	local strokeT = on and 1 or 0
+	if animate then
+		tween(self.Fill, 0.25, { BackgroundTransparency = fillT })
+		tween(self.Stroke, 0.25, { Transparency = strokeT })
+	else
+		self.Fill.BackgroundTransparency = fillT
+		self.Stroke.Transparency = strokeT
+	end
+end
+
+function Module:SetEnabled(state: boolean, silent: boolean?)
+	state = (state == true)
+	if self.Enabled == state then
+		return
+	end
+	self.Enabled = state
+	self:_refresh(true)
+	if self.Callback and not silent then
+		task.spawn(self.Callback, state)
+	end
+end
+
+function Module:Toggle()
+	self:SetEnabled(not self.Enabled)
+end
+
+function Module:SetBind(key: Enum.KeyCode?)
+	self.Bind = key
+	if key then
+		self.BindLabel.Text = "[" .. key.Name .. "]"
+		self.BindLabel.Visible = true
+	else
+		self.BindLabel.Text = ""
+		self.BindLabel.Visible = false
+	end
+end
+
+function Module:_beginBind()
+	local win = self.Window
+	win._binding = self
+	self.BindLabel.Text = "[...]"
+	self.BindLabel.Visible = true
+end
+
+function Module:_nextOrder(): number
+	self._optOrder += 1
+	return self._optOrder
+end
+
+function Module:_ensureSettings(): any
+	if self.SettingsPage then
+		return self.SettingsPage
+	end
+	local win = self.Window
+	local page = win:_newScroll("list")
+	page.Name = "Settings_" .. self.Name
+	self.SettingsPage = page
+
+	local header = create("Frame", {
+		BackgroundTransparency = 1,
+		Size = UDim2.new(1, 0, 0, 32),
+		LayoutOrder = 0,
+		Parent = page,
+	})
+	local back = create("TextButton", {
+		Text = "‹  Назад",
+		Font = FONT_BOLD,
+		TextSize = 13,
+		AutoButtonColor = false,
+		BorderSizePixel = 0,
+		Position = UDim2.fromOffset(0, 2),
+		Size = UDim2.fromOffset(84, 28),
+		Parent = header,
+	})
+	corner(back, 6)
+	win:_themeProp(back, "BackgroundColor3", "Field")
+	win:_themeProp(back, "TextColor3", "Text")
+	win:_label(header, {
+		Text = self.Name,
+		TextSize = 17,
+		Position = UDim2.fromOffset(96, 0),
+		Size = UDim2.new(1, -96, 1, 0),
+	})
+	back.MouseButton1Click:Connect(function()
+		if win._searching then
+			win:_show(win.SearchPage)
+		elseif win.CurrentTab then
+			win:_show(win.CurrentTab.Page)
+		end
+	end)
+
+	self.Gear.Visible = true
+	return page
+end
+
+function Module:OpenSettings()
+	if not self.SettingsPage then
+		return
+	end
+	self.Window:_show(self.SettingsPage)
+	self.SettingsPage.CanvasPosition = Vector2.zero
+end
+
+----------------------------------------------------------------------
+-- Опции модуля: Toggle / Slider / Dropdown
+----------------------------------------------------------------------
+function Module:AddToggle(cfg: { Name: string, Default: boolean?, Callback: ((boolean) -> ())? }): any
+	assert(type(cfg) == "table" and type(cfg.Name) == "string", "AddToggle: Name (string) required")
+	local win = self.Window
+	local page = self:_ensureSettings()
+
+	local opt = { Name = cfg.Name, Type = "toggle", Value = (cfg.Default == true), Callback = cfg.Callback }
+	local row = win:_row(page, 38, self:_nextOrder(), true)
+	win:_label(row, {
+		Text = cfg.Name,
+		Position = UDim2.fromOffset(14, 0),
+		Size = UDim2.new(1, -70, 1, 0),
+	})
+	local track = create("Frame", {
+		BorderSizePixel = 0,
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -12, 0.5, 0),
+		Size = UDim2.fromOffset(38, 20),
+		Parent = row,
+	})
+	corner(track, 10)
+	local knob = create("Frame", {
+		BorderSizePixel = 0,
+		BackgroundColor3 = WHITE,
+		AnchorPoint = Vector2.new(0, 0.5),
+		Position = UDim2.new(0, 3, 0.5, 0),
+		Size = UDim2.fromOffset(14, 14),
+		Parent = track,
+	})
+	corner(knob, 7)
+
+	local function render(animate: boolean)
+		local on = opt.Value
+		local color = on and win.Theme.Accent or rgb(48, 48, 48)
+		local pos = on and UDim2.new(1, -17, 0.5, 0) or UDim2.new(0, 3, 0.5, 0)
+		if animate then
+			tween(track, 0.15, { BackgroundColor3 = color })
+			tween(knob, 0.15, { Position = pos })
+		else
+			track.BackgroundColor3 = color
+			knob.Position = pos
+		end
+	end
+	win:_bind(function()
+		render(false)
+	end)
+
+	function opt:Set(value: boolean, silent: boolean?)
+		value = (value == true)
+		if value == self.Value then
+			return
+		end
+		self.Value = value
+		render(true)
+		if self.Callback and not silent then
+			task.spawn(self.Callback, value)
+		end
+	end
+
+	row.MouseButton1Click:Connect(function()
+		opt:Set(not opt.Value)
+	end)
+
+	self.Options[cfg.Name] = opt
+	return opt
+end
+
+function Module:AddSlider(cfg: { Name: string, Min: number?, Max: number?, Default: number?, Step: number?, Suffix: string?, Callback: ((number) -> ())? }): any
+	assert(type(cfg) == "table" and type(cfg.Name) == "string", "AddSlider: Name (string) required")
+	local win = self.Window
+	local page = self:_ensureSettings()
+
+	local min = cfg.Min or 0
+	local max = cfg.Max or 100
+	assert(max > min, "AddSlider: Max must be greater than Min")
+	local step = cfg.Step or 1
+	assert(step > 0, "AddSlider: Step must be > 0")
+	local suffix = cfg.Suffix or ""
+	local integer = (step % 1 == 0) and (min % 1 == 0)
+
+	local function snap(v: number): number
+		v = math.clamp(v, min, max)
+		v = min + math.floor((v - min) / step + 0.5) * step
+		v = math.clamp(v, min, max)
+		return math.floor(v * 10000 + 0.5) / 10000
+	end
+	local function format(v: number): string
+		if integer then
+			return string.format("%d", math.floor(v + 0.5)) .. suffix
+		end
+		return string.format("%.2f", v) .. suffix
+	end
+
+	local opt = { Name = cfg.Name, Type = "slider", Value = snap(cfg.Default or min), Callback = cfg.Callback }
+	local row = win:_row(page, 52, self:_nextOrder(), false)
+	win:_label(row, {
+		Text = cfg.Name,
+		Position = UDim2.fromOffset(14, 6),
+		Size = UDim2.new(0.6, -14, 0, 18),
+	})
+	local valueLbl = win:_label(row, {
+		Text = "",
+		TextXAlignment = Enum.TextXAlignment.Right,
+		Position = UDim2.new(0.6, 0, 0, 6),
+		Size = UDim2.new(0.4, -14, 0, 18),
+	}, "SubText")
+
+	local track = create("Frame", {
+		BorderSizePixel = 0,
+		BackgroundColor3 = rgb(40, 40, 40),
+		Position = UDim2.fromOffset(14, 36),
+		Size = UDim2.new(1, -28, 0, 6),
+		Parent = row,
+	})
+	corner(track, 3)
+	local fillBar = create("Frame", {
+		BorderSizePixel = 0,
+		BackgroundColor3 = WHITE,
+		Size = UDim2.fromScale(0, 1),
+		Parent = track,
+	})
+	corner(fillBar, 3)
+	win:_gradient(fillBar, 0)
+
+	local function render()
+		local alpha = (opt.Value - min) / (max - min)
+		fillBar.Size = UDim2.fromScale(alpha, 1)
+		valueLbl.Text = format(opt.Value)
+	end
+	render()
+
+	function opt:Set(value: number, silent: boolean?)
+		if type(value) ~= "number" or value ~= value then
+			return
+		end
+		local v = snap(value)
+		local changed = (v ~= self.Value)
+		self.Value = v
+		render()
+		if changed and self.Callback and not silent then
+			task.spawn(self.Callback, v)
+		end
+	end
+
+	local hit = create("Frame", {
+		BackgroundTransparency = 1,
+		Position = UDim2.fromOffset(14, 28),
+		Size = UDim2.new(1, -28, 0, 22),
+		Parent = row,
+	})
+	hit.InputBegan:Connect(function(input)
+		if not isPress(input) then
+			return
+		end
+		local function update(x: number)
+			local width = track.AbsoluteSize.X
+			if width <= 0 then
+				return
+			end
+			local alpha = math.clamp((x - track.AbsolutePosition.X) / width, 0, 1)
+			opt:Set(min + alpha * (max - min))
+		end
+		update(input.Position.X)
+		local moveConn, endConn
+		moveConn = UserInputService.InputChanged:Connect(function(i)
+			if isMove(i) then
+				update(i.Position.X)
+			end
+		end)
+		endConn = UserInputService.InputEnded:Connect(function(i)
+			if isPress(i) then
+				moveConn:Disconnect()
+				endConn:Disconnect()
+			end
+		end)
+	end)
+
+	self.Options[cfg.Name] = opt
+	return opt
+end
+
+function Module:AddDropdown(cfg: { Name: string, Options: { string }, Default: string?, Callback: ((string) -> ())? }): any
+	assert(type(cfg) == "table" and type(cfg.Name) == "string", "AddDropdown: Name (string) required")
+	assert(type(cfg.Options) == "table" and #cfg.Options > 0, "AddDropdown: Options must be a non-empty array")
+	local win = self.Window
+	local page = self:_ensureSettings()
+
+	local opt = { Name = cfg.Name, Type = "dropdown", Options = cfg.Options, Callback = cfg.Callback }
+	opt.Value = (cfg.Default ~= nil and table.find(cfg.Options, cfg.Default)) and cfg.Default or cfg.Options[1]
+
+	local box = create("Frame", {
+		BorderSizePixel = 0,
+		ClipsDescendants = true,
+		AutomaticSize = Enum.AutomaticSize.Y,
+		Size = UDim2.new(1, 0, 0, 38),
+		LayoutOrder = self:_nextOrder(),
+		Parent = page,
+	})
+	corner(box, 8)
+	win:_themeProp(box, "BackgroundColor3", "Field")
+	local boxStroke = create("UIStroke", { Thickness = 1, Parent = box })
+	win:_themeProp(boxStroke, "Color", "Stroke")
+
+	local header = create("TextButton", {
+		Text = "",
+		AutoButtonColor = false,
+		BackgroundTransparency = 1,
+		Size = UDim2.new(1, 0, 0, 38),
+		Parent = box,
+	})
+	win:_label(header, {
+		Text = cfg.Name,
+		Position = UDim2.fromOffset(14, 0),
+		Size = UDim2.new(0.5, -14, 1, 0),
+	})
+	local valueLbl = win:_label(header, {
+		Text = "",
+		TextXAlignment = Enum.TextXAlignment.Right,
+		Position = UDim2.new(0.5, 0, 0, 0),
+		Size = UDim2.new(0.5, -34, 1, 0),
+	}, "SubText")
+	local arrow = win:_label(header, {
+		Text = "▾",
+		TextSize = 14,
+		TextXAlignment = Enum.TextXAlignment.Center,
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -10, 0.5, 0),
+		Size = UDim2.fromOffset(16, 16),
+	}, "SubText")
+
+	local list = create("Frame", {
+		BackgroundTransparency = 1,
+		Position = UDim2.fromOffset(0, 38),
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		Visible = false,
+		Parent = box,
+	})
+	create("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Parent = list })
+
+	local buttons = {}
+	local function render()
+		valueLbl.Text = tostring(opt.Value)
+		for name, btn in pairs(buttons) do
+			btn.TextColor3 = (name == opt.Value) and win.Theme.Accent or win.Theme.SubText
+		end
+	end
+
+	function opt:Set(value: string, silent: boolean?)
+		if table.find(self.Options, value) == nil then
+			return
+		end
+		local changed = (value ~= self.Value)
+		self.Value = value
+		render()
+		if changed and self.Callback and not silent then
+			task.spawn(self.Callback, value)
+		end
+	end
+
+	for i, name in ipairs(cfg.Options) do
+		local btn = create("TextButton", {
+			Text = tostring(name),
+			Font = FONT_MED,
+			TextSize = 13,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			AutoButtonColor = false,
+			BackgroundTransparency = 1,
+			Size = UDim2.new(1, 0, 0, 30),
+			LayoutOrder = i,
+			Parent = list,
+		})
+		create("UIPadding", { PaddingLeft = UDim.new(0, 14), Parent = btn })
+		buttons[name] = btn
+		btn.MouseButton1Click:Connect(function()
+			opt:Set(name)
+			list.Visible = false
+			arrow.Rotation = 0
+		end)
+	end
+	win:_bind(function()
+		render()
+	end)
+
+	header.MouseButton1Click:Connect(function()
+		list.Visible = not list.Visible
+		arrow.Rotation = list.Visible and 180 or 0
+	end)
+
+	self.Options[cfg.Name] = opt
+	return opt
+end
+
+----------------------------------------------------------------------
+-- Window: вкладка Themes
+----------------------------------------------------------------------
+function Window:_renderThemes()
+	local page = self._themesPage
+	if not page then
+		return
+	end
+	for _, child in ipairs(page:GetChildren()) do
+		if child:IsA("GuiObject") then
+			child:Destroy()
+		end
+	end
+	for i, theme in ipairs(self.ThemeList) do
+		local card, fill, stroke = self:_makeCard(page, i)
+		card.Name = theme.Name
+		self:_gradient(fill, 15)
+
+		self:_label(card, {
+			Text = theme.Name,
+			TextSize = 16,
+			Position = UDim2.fromOffset(10, 8),
+			Size = UDim2.new(1, -20, 0, 22),
+		})
+		local bar = create("Frame", {
+			BackgroundColor3 = WHITE,
+			BorderSizePixel = 0,
+			Position = UDim2.fromOffset(10, 38),
+			Size = UDim2.new(1, -20, 0, 10),
+			Parent = card,
+		})
+		corner(bar, 5)
+		create("UIGradient", { Color = ColorSequence.new(theme.Accent, theme.Accent2), Parent = bar })
+
+		self:_bind(function(current)
+			if not fill.Parent then
+				return
+			end
+			local selected = (current == theme)
+			fill.BackgroundTransparency = selected and 0 or 1
+			stroke.Transparency = selected and 1 or 0
+		end)
+		card.MouseButton1Click:Connect(function()
+			self:SetTheme(theme)
+		end)
+	end
+end
+
+----------------------------------------------------------------------
+-- Window: вкладка Configs (в памяти + экспорт/импорт JSON)
+----------------------------------------------------------------------
+function Window:_buildConfigs(page: any)
+	local status = self:_label(page, { Text = "", TextSize = 12, Size = UDim2.new(1, 0, 0, 16), LayoutOrder = 100 }, "Muted")
+	local function setStatus(msg: string)
+		status.Text = msg
+	end
+
+	local createRow = self:_row(page, 46, 1, false)
+	local nameBox = self:_textBox(createRow, "Название конфига", UDim2.fromOffset(10, 7), UDim2.new(1, -134, 0, 32))
+	local saveBtn = self:_button(createRow, "Сохранить", UDim2.new(1, -10, 0.5, 0), Vector2.new(1, 0.5), UDim2.fromOffset(106, 32))
+
+	local listFrame = create("Frame", {
+		BackgroundTransparency = 1,
+		AutomaticSize = Enum.AutomaticSize.Y,
+		Size = UDim2.new(1, 0, 0, 0),
+		LayoutOrder = 2,
+		Parent = page,
+	})
+	create("UIListLayout", { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder, Parent = listFrame })
+
+	local ioRow = self:_row(page, 46, 3, false)
+	local ioBox = self:_textBox(ioRow, "JSON конфига", UDim2.fromOffset(10, 7), UDim2.new(1, -214, 0, 32))
+	local exportBtn = self:_button(ioRow, "Экспорт", UDim2.new(1, -96, 0.5, 0), Vector2.new(1, 0.5), UDim2.fromOffset(84, 32))
+	local importBtn = self:_button(ioRow, "Импорт", UDim2.new(1, -10, 0.5, 0), Vector2.new(1, 0.5), UDim2.fromOffset(78, 32))
+
+	local function renderList()
+		for _, child in ipairs(listFrame:GetChildren()) do
+			if child:IsA("GuiObject") then
+				child:Destroy()
+			end
+		end
+		local names = {}
+		for name in pairs(self.SavedConfigs) do
+			table.insert(names, name)
+		end
+		table.sort(names)
+		for i, name in ipairs(names) do
+			local r = self:_row(listFrame, 40, i, false)
+			self:_label(r, { Text = name, Position = UDim2.fromOffset(14, 0), Size = UDim2.new(1, -190, 1, 0), TextTruncate = Enum.TextTruncate.AtEnd })
+			local loadBtn = self:_button(r, "Загрузить", UDim2.new(1, -86, 0.5, 0), Vector2.new(1, 0.5), UDim2.fromOffset(88, 28))
+			local delBtn = self:_button(r, "Удалить", UDim2.new(1, -10, 0.5, 0), Vector2.new(1, 0.5), UDim2.fromOffset(70, 28))
+			loadBtn.MouseButton1Click:Connect(function()
+				local ok, err = self:LoadConfig(self.SavedConfigs[name])
+				setStatus(ok and ("Загружен: " .. name) or ("Ошибка: " .. tostring(err)))
+			end)
+			delBtn.MouseButton1Click:Connect(function()
+				self.SavedConfigs[name] = nil
+				setStatus("Удалён: " .. name)
+				renderList()
+			end)
+		end
+	end
+
+	saveBtn.MouseButton1Click:Connect(function()
+		local name = trim(nameBox.Text)
+		if name == "" or #name > 32 then
+			setStatus("Имя: от 1 до 32 символов")
+			return
+		end
+		self.SavedConfigs[name] = self:GetConfig()
+		nameBox.Text = ""
+		setStatus("Сохранён: " .. name)
+		renderList()
+	end)
+
+	exportBtn.MouseButton1Click:Connect(function()
+		local ok, json = pcall(HttpService.JSONEncode, HttpService, self:GetConfig())
+		if not ok then
+			setStatus("Ошибка экспорта: " .. tostring(json))
+			return
+		end
+		ioBox.Text = json
+		setStatus("Экспортировано: скопируйте текст из поля")
+	end)
+
+	importBtn.MouseButton1Click:Connect(function()
+		local ok, data = pcall(HttpService.JSONDecode, HttpService, ioBox.Text)
+		if not ok then
+			setStatus("Некорректный JSON")
+			return
+		end
+		local applied, err = self:LoadConfig(data)
+		setStatus(applied and "Конфиг применён" or ("Ошибка: " .. tostring(err)))
+	end)
+
+	renderList()
+end
+
+function Window:GetConfig(): { [string]: any }
+	local data = { theme = self.Theme.Name, modules = {} }
+	for _, mod in ipairs(self.Modules) do
+		local opts = {}
+		for name, opt in pairs(mod.Options) do
+			opts[name] = opt.Value
+		end
+		data.modules[mod.Tab.Name .. "::" .. mod.Name] = {
+			enabled = mod.Enabled,
+			bind = mod.Bind and mod.Bind.Name or nil,
+			options = opts,
+		}
+	end
+	return data
+end
+
+-- Ожидаемая ошибка -> return false, "reason" (без error)
+function Window:LoadConfig(data: any): (boolean, string?)
+	if type(data) ~= "table" or type(data.modules) ~= "table" then
+		return false, "неверный формат конфига"
+	end
+	if type(data.theme) == "string" then
+		self:SetTheme(data.theme)
+	end
+	for _, mod in ipairs(self.Modules) do
+		local saved = data.modules[mod.Tab.Name .. "::" .. mod.Name]
+		if type(saved) == "table" then
+			mod:SetBind(type(saved.bind) == "string" and keyFromName(saved.bind) or nil)
+			if type(saved.options) == "table" then
+				for name, value in pairs(saved.options) do
+					local opt = mod.Options[name]
+					if opt then
+						opt:Set(value)
+					end
+				end
+			end
+			if type(saved.enabled) == "boolean" then
+				mod:SetEnabled(saved.enabled)
+			end
+		end
+	end
+	return true, nil
+end
+
+----------------------------------------------------------------------
+-- Window: видимость, ввод, уничтожение
+----------------------------------------------------------------------
+function Window:SetVisible(state: boolean)
+	state = (state == true)
+	if self._visible == state or not self.Main.Parent then
+		return
+	end
+	self._visible = state
+	if state then
+		self.Main.Visible = true
+		tween(self.Main, 0.25, { GroupTransparency = 0 })
+		tween(self._scale, 0.32, { Scale = self._baseScale }, Enum.EasingStyle.Back)
+		if self._blur then
+			tween(self._blur, 0.3, { Size = 18 })
+		end
+	else
+		local t = tween(self.Main, 0.18, { GroupTransparency = 1 })
+		tween(self._scale, 0.18, { Scale = self._baseScale * 0.94 })
+		if self._blur then
+			tween(self._blur, 0.25, { Size = 0 })
+		end
+		t.Completed:Once(function()
+			if not self._visible then
+				self.Main.Visible = false
+			end
+		end)
+	end
+end
+
+function Window:Toggle()
+	self:SetVisible(not self._visible)
+end
+
+function Window:_onInput(input: InputObject, processed: boolean)
+	if input.UserInputType ~= Enum.UserInputType.Keyboard then
+		return
+	end
+	if self._binding then
+		local mod = self._binding
+		self._binding = nil
+		if input.KeyCode == Enum.KeyCode.Escape or input.KeyCode == Enum.KeyCode.Backspace then
+			mod:SetBind(nil)
+		elseif input.KeyCode == self.ToggleKey or input.KeyCode == Enum.KeyCode.Unknown then
+			mod:SetBind(mod.Bind) -- отмена, обновить подпись
+		else
+			mod:SetBind(input.KeyCode)
+		end
+		return
+	end
+	if processed then
+		return
+	end
+	if input.KeyCode == self.ToggleKey then
+		self:Toggle()
+		return
+	end
+	for _, mod in ipairs(self.Modules) do
+		if mod.Bind == input.KeyCode then
+			mod:Toggle()
+		end
+	end
+end
+
+function Window:Destroy()
+	for _, conn in ipairs(self._conns) do
+		conn:Disconnect()
+	end
+	table.clear(self._conns)
+	if self._blur then
+		self._blur:Destroy()
+		self._blur = nil
+	end
+	if self.Gui then
+		self.Gui:Destroy()
+	end
+end
+
+local function makeDraggable(win: any, handle: GuiObject, target: GuiObject)
+	handle.InputBegan:Connect(function(input)
+		if not isPress(input) then
+			return
+		end
+		local startPos = target.Position
+		local startInput = input.Position
+		local moveConn, endConn
+		moveConn = UserInputService.InputChanged:Connect(function(i)
+			if isMove(i) then
+				local d = i.Position - startInput
+				target.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+			end
+		end)
+		endConn = UserInputService.InputEnded:Connect(function(i)
+			if isPress(i) then
+				moveConn:Disconnect()
+				endConn:Disconnect()
+			end
+		end)
+	end)
+end
+
+----------------------------------------------------------------------
+-- Window: сборка интерфейса
+----------------------------------------------------------------------
+function Window:_build(config: WindowConfig, player: Player)
+	local size = self.Size
+	local contentW = size.X - 202
+	self._cellW = math.floor((contentW - 14 - 30 - 14) / 2)
+
+	local parent = config.Parent or player:WaitForChild("PlayerGui")
+	local old = parent:FindFirstChild("CelestialUI")
+	if old then
+		old:Destroy()
+	end
+	local oldBlur = Lighting:FindFirstChild("CelestialBlur")
+	if oldBlur then
+		oldBlur:Destroy()
+	end
+
+	local gui = create("ScreenGui", {
+		Name = "CelestialUI",
+		ResetOnSpawn = false,
+		IgnoreGuiInset = true,
+		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+		DisplayOrder = 100,
+		Parent = parent,
+	})
+	self.Gui = gui
+
+	if config.Blur ~= false then
+		self._blur = create("BlurEffect", { Name = "CelestialBlur", Size = 0, Parent = Lighting })
+	end
+
+	local camera = workspace.CurrentCamera
+	local vp = camera and camera.ViewportSize or Vector2.new(1920, 1080)
+	self._baseScale = math.min(1, vp.X / (size.X + 40), vp.Y / (size.Y + 40))
+
+	-- главное окно
+	local main = create("CanvasGroup", {
+		Name = "Main",
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(size.X, size.Y),
+		BorderSizePixel = 0,
+		GroupTransparency = 1,
+		Visible = false,
+		Parent = gui,
+	})
+	corner(main, 14)
+	self:_themeProp(main, "BackgroundColor3", "Background")
+	local mainStroke = create("UIStroke", { Thickness = 1, Transparency = 0.4, Parent = main })
+	self:_themeProp(mainStroke, "Color", "Stroke")
+	self._scale = create("UIScale", { Scale = self._baseScale * 0.92, Parent = main })
+	self.Main = main
+
+	-- боковая панель
+	local sidebar = create("Frame", { Name = "Sidebar", BackgroundTransparency = 1, Size = UDim2.new(0, 202, 1, 0), Parent = main })
+	local divider = create("Frame", {
+		BorderSizePixel = 0,
+		AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.fromScale(1, 0),
+		Size = UDim2.new(0, 1, 1, 0),
+		Parent = sidebar,
+	})
+	self:_themeProp(divider, "BackgroundColor3", "Stroke")
+
+	local sideHeader = create("Frame", { Name = "Header", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 72), Parent = sidebar })
+	makeDraggable(self, sideHeader, main)
+
+	local logo = create("Frame", {
+		BorderSizePixel = 0,
+		BackgroundColor3 = rgb(30, 30, 30),
+		Position = UDim2.fromOffset(10, 10),
+		Size = UDim2.fromOffset(52, 52),
+		Parent = sideHeader,
+	})
+	corner(logo, 12)
+	local logoImg = create("ImageLabel", {
+		BackgroundTransparency = 1,
+		Size = UDim2.fromScale(1, 1),
+		ScaleType = Enum.ScaleType.Crop,
+		Image = config.Logo or "",
+		Parent = logo,
+	})
+	corner(logoImg, 12)
+	local logoStroke = create("UIStroke", { Thickness = 2, Color = WHITE, Parent = logo })
+	self:_gradient(logoStroke, 45)
+	if not config.Logo then
+		task.spawn(function()
+			local ok, content = pcall(Players.GetUserThumbnailAsync, Players, player.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size100x100)
+			if ok and logoImg.Parent then
+				logoImg.Image = content
+			end
+		end)
+	end
+	self:_label(sideHeader, {
+		Text = config.Title or "Celestial",
+		TextSize = 22,
+		Position = UDim2.fromOffset(72, 10),
+		Size = UDim2.new(1, -80, 0, 52),
+		TextTruncate = Enum.TextTruncate.AtEnd,
+	})
+
+	-- список вкладок
+	local list = create("Frame", {
+		Name = "List",
+		BackgroundTransparency = 1,
+		Position = UDim2.fromOffset(10, 82),
+		Size = UDim2.new(1, -20, 1, -82 - 64),
+		Parent = sidebar,
+	})
+	create("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder, Parent = list })
+	self._list = list
+
+	-- кнопка «Выйти»
+	local exitBtn = create("TextButton", {
+		Name = "Exit",
+		Text = "",
+		AutoButtonColor = false,
+		BackgroundTransparency = 1,
+		Position = UDim2.new(0, 14, 1, -46),
+		Size = UDim2.new(1, -28, 0, 36),
+		Parent = sidebar,
+	})
+	drawPower(exitBtn)
+	self:_label(exitBtn, {
+		Text = "Выйти",
+		TextSize = 15,
+		Position = UDim2.fromOffset(36, 0),
+		Size = UDim2.new(1, -36, 1, 0),
+	}, "Muted")
+	exitBtn.MouseButton1Click:Connect(function()
+		if config.OnExit then
+			config.OnExit()
+		else
+			self:Destroy()
+		end
+	end)
+
+	-- правая часть
+	local content = create("Frame", {
+		Name = "Content",
+		BackgroundTransparency = 1,
+		Position = UDim2.fromOffset(202, 0),
+		Size = UDim2.new(1, -202, 1, 0),
+		Parent = main,
+	})
+	local top = create("Frame", { Name = "Top", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 72), Parent = content })
+	makeDraggable(self, top, main)
+
+	local searchW = contentW - 93
+	local searchHolder = create("Frame", {
+		BorderSizePixel = 0,
+		Position = UDim2.fromOffset(12, 18),
+		Size = UDim2.fromOffset(searchW, 34),
+		Parent = top,
+	})
+	corner(searchHolder, 8)
+	self:_themeProp(searchHolder, "BackgroundColor3", "Field")
+	local searchStroke = create("UIStroke", { Thickness = 1, Parent = searchHolder })
+	self:_themeProp(searchStroke, "Color", "Stroke")
+	drawMagnifier(searchHolder)
+
+	local searchBox = create("TextBox", {
+		Name = "Search",
+		Text = "",
+		PlaceholderText = "Поиск",
+		PlaceholderColor3 = rgb(230, 230, 230),
+		TextColor3 = WHITE,
+		Font = FONT_BOLD,
+		TextSize = 14,
+		ClearTextOnFocus = false,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		BackgroundTransparency = 1,
+		Position = UDim2.fromOffset(38, 0),
+		Size = UDim2.new(1, -46, 1, 0),
+		Parent = searchHolder,
+	})
+	self.SearchBox = searchBox
+	table.insert(self._conns, searchBox:GetPropertyChangedSignal("Text"):Connect(function()
+		self:_applySearch(searchBox.Text)
+	end))
+
+	-- кнопка-папка (Configs) и шестерёнка (Themes)
+	local folderBtn = create("TextButton", {
+		Text = "",
+		AutoButtonColor = false,
+		BackgroundTransparency = 1,
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromOffset(contentW - 61, 35),
+		Size = UDim2.fromOffset(30, 30),
+		Parent = top,
+	})
+	local folderIcon = drawFolder(folderBtn, rgb(190, 190, 190))
+	folderIcon.AnchorPoint = Vector2.new(0.5, 0.5)
+	folderIcon.Position = UDim2.fromScale(0.5, 0.5)
+
+	local themeBtn = create("TextButton", {
+		Text = "",
+		AutoButtonColor = false,
+		BackgroundTransparency = 1,
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromOffset(contentW - 28, 35),
+		Size = UDim2.fromOffset(30, 30),
+		Parent = top,
+	})
+	local themeIcon = makeIcon(themeBtn, Celestial.Icons.Gear, 20, {
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+	})
+	setIconColor(themeIcon, rgb(190, 190, 190))
+
+	local topLine = create("Frame", {
+		BorderSizePixel = 0,
+		AnchorPoint = Vector2.new(0, 1),
+		Position = UDim2.fromScale(0, 1),
+		Size = UDim2.new(1, 0, 0, 1),
+		Parent = top,
+	})
+	self:_themeProp(topLine, "BackgroundColor3", "Stroke")
+
+	local pages = create("Frame", {
+		Name = "Pages",
+		BackgroundTransparency = 1,
+		ClipsDescendants = true,
+		Position = UDim2.fromOffset(0, 73),
+		Size = UDim2.new(1, 0, 1, -73),
+		Parent = content,
+	})
+	self._pages = pages
+	self.SearchPage = self:_newScroll("grid")
+
+	-- секции создаём заранее, чтобы порядок был фиксирован
+	self:_section("Основные")
+	self:_section("Другие")
+
+	local configsTab = self:_addTab("Configs", nil, "Другие", "list", true)
+	local themesTab = self:_addTab("Themes", nil, "Другие", "grid", true)
+	self._themesPage = themesTab.Page
+	self:_buildConfigs(configsTab.Page)
+	self:_renderThemes()
+
+	folderBtn.MouseButton1Click:Connect(function()
+		self:_selectTab(configsTab)
+	end)
+	themeBtn.MouseButton1Click:Connect(function()
+		self:_selectTab(themesTab)
+	end)
+
+	self:_bind(function()
+		self:_refreshTabs(false)
+	end)
+
+	table.insert(self._conns, UserInputService.InputBegan:Connect(function(input, processed)
+		self:_onInput(input, processed)
+	end))
+end
+
+----------------------------------------------------------------------
+-- Конструктор
+----------------------------------------------------------------------
+function Celestial.new(config: WindowConfig?): any
+	config = config or {}
+	local player = Players.LocalPlayer
+	assert(player, "CelestialLib must run on the client (LocalScript)")
+
+	local self = setmetatable({}, Window)
+	self.Tabs = {}
+	self.Modules = {}
+	self.SavedConfigs = {}
+	self.ThemeList = {}
+	for _, theme in ipairs(Celestial.Themes) do
+		table.insert(self.ThemeList, theme)
+	end
+	self.ToggleKey = config.ToggleKey or Enum.KeyCode.RightShift
+	self.Size = config.Size or Vector2.new(730, 604)
+	self.Theme = self:_findTheme(config.Theme) or self.ThemeList[1]
+
+	self._themed = {}
+	self._conns = {}
+	self._allPages = {}
+	self._sections = {}
+	self._sectionCount = 0
+	self._moduleCounter = 0
+	self._visible = false
+	self._searching = false
+
+	self:_build(config, player)
+	return self
+end
+
+return Celestial
