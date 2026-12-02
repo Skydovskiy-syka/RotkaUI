@@ -104,8 +104,6 @@
 -- Celestial gui demo libscript ui only
 -- Celestial gui demo libscript ui only
 -- Celestial gui demo libscript ui only
-
-
 --!nonstrict
 --[[
 	CelestialLib — UI-библиотека меню в стиле Celestial (Luau, Roblox)
@@ -1758,28 +1756,59 @@ end
 -- Window: вкладка Configs (в памяти + экспорт/импорт JSON)
 ----------------------------------------------------------------------
 function Window:_buildConfigs(page: any)
-	local status = self:_label(page, { Text = "", TextSize = 12, Size = UDim2.new(1, 0, 0, 16), LayoutOrder = 100 }, "Muted")
+	local function caption(text: string, order: number)
+		return self:_label(page, { Text = text, TextSize = 12, Size = UDim2.new(1, 0, 0, 18), LayoutOrder = order }, "Muted")
+	end
+
+	local status = self:_label(page, { Text = "", Font = FONT_MED, TextSize = 12, Size = UDim2.new(1, 0, 0, 16), LayoutOrder = 99 }, "SubText")
 	local function setStatus(msg: string)
 		status.Text = msg
 	end
 
-	local createRow = self:_row(page, 46, 1, false)
+	-- 1) создание
+	caption("НОВЫЙ КОНФИГ", 1)
+	local createRow = self:_row(page, 46, 2, false)
 	local nameBox = self:_textBox(createRow, "Название конфига", UDim2.fromOffset(10, 7), UDim2.new(1, -134, 0, 32))
 	local saveBtn = self:_button(createRow, "Сохранить", UDim2.new(1, -10, 0.5, 0), Vector2.new(1, 0.5), UDim2.fromOffset(106, 32))
 
+	-- 2) список сохранённых
+	caption("СОХРАНЁННЫЕ", 3)
 	local listFrame = create("Frame", {
 		BackgroundTransparency = 1,
 		AutomaticSize = Enum.AutomaticSize.Y,
 		Size = UDim2.new(1, 0, 0, 0),
-		LayoutOrder = 2,
+		LayoutOrder = 4,
 		Parent = page,
 	})
 	create("UIListLayout", { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder, Parent = listFrame })
+	local emptyLabel = self:_label(page, {
+		Text = "Пока нет сохранённых конфигов. Введи название и нажми «Сохранить».",
+		Font = FONT_MED,
+		TextSize = 12,
+		TextWrapped = true,
+		TextXAlignment = Enum.TextXAlignment.Center,
+		Size = UDim2.new(1, 0, 0, 30),
+		LayoutOrder = 5,
+	}, "Muted")
 
-	local ioRow = self:_row(page, 46, 3, false)
+	-- 3) экспорт / импорт
+	caption("ЭКСПОРТ / ИМПОРТ", 6)
+	local ioRow = self:_row(page, 46, 7, false)
 	local ioBox = self:_textBox(ioRow, "JSON конфига", UDim2.fromOffset(10, 7), UDim2.new(1, -214, 0, 32))
 	local exportBtn = self:_button(ioRow, "Экспорт", UDim2.new(1, -96, 0.5, 0), Vector2.new(1, 0.5), UDim2.fromOffset(84, 32))
 	local importBtn = self:_button(ioRow, "Импорт", UDim2.new(1, -10, 0.5, 0), Vector2.new(1, 0.5), UDim2.fromOffset(78, 32))
+
+	local function countEnabled(data: any): number
+		local n = 0
+		if type(data) == "table" and type(data.modules) == "table" then
+			for _, m in pairs(data.modules) do
+				if type(m) == "table" and m.enabled == true then
+					n += 1
+				end
+			end
+		end
+		return n
+	end
 
 	local function renderList()
 		for _, child in ipairs(listFrame:GetChildren()) do
@@ -1792,9 +1821,28 @@ function Window:_buildConfigs(page: any)
 			table.insert(names, name)
 		end
 		table.sort(names)
+		emptyLabel.Visible = (#names == 0)
+
 		for i, name in ipairs(names) do
-			local r = self:_row(listFrame, 40, i, false)
-			self:_label(r, { Text = name, Position = UDim2.fromOffset(14, 0), Size = UDim2.new(1, -190, 1, 0), TextTruncate = Enum.TextTruncate.AtEnd })
+			local data = self.SavedConfigs[name]
+			local r = self:_row(listFrame, 48, i, false)
+			-- название (всегда белым, крупно) + строка с подробностями
+			self:_label(r, {
+				Text = name,
+				TextSize = 14,
+				Position = UDim2.fromOffset(14, 7),
+				Size = UDim2.new(1, -200, 0, 18),
+				TextTruncate = Enum.TextTruncate.AtEnd,
+			})
+			self:_label(r, {
+				Text = string.format("Включено модулей: %d  ·  Тема: %s", countEnabled(data), tostring(data.theme or "-")),
+				Font = FONT_MED,
+				TextSize = 10,
+				Position = UDim2.fromOffset(14, 27),
+				Size = UDim2.new(1, -200, 0, 14),
+				TextTruncate = Enum.TextTruncate.AtEnd,
+			}, "SubText")
+
 			local loadBtn = self:_button(r, "Загрузить", UDim2.new(1, -86, 0.5, 0), Vector2.new(1, 0.5), UDim2.fromOffset(88, 28))
 			local delBtn = self:_button(r, "Удалить", UDim2.new(1, -10, 0.5, 0), Vector2.new(1, 0.5), UDim2.fromOffset(70, 28))
 			loadBtn.MouseButton1Click:Connect(function()
@@ -1809,7 +1857,7 @@ function Window:_buildConfigs(page: any)
 		end
 	end
 
-	saveBtn.MouseButton1Click:Connect(function()
+	local function saveCurrent()
 		local name = trim(nameBox.Text)
 		if name == "" or #name > 32 then
 			setStatus("Имя: от 1 до 32 символов")
@@ -1819,6 +1867,12 @@ function Window:_buildConfigs(page: any)
 		nameBox.Text = ""
 		setStatus("Сохранён: " .. name)
 		renderList()
+	end
+	saveBtn.MouseButton1Click:Connect(saveCurrent)
+	nameBox.FocusLost:Connect(function(enterPressed)
+		if enterPressed then
+			saveCurrent()
+		end
 	end)
 
 	exportBtn.MouseButton1Click:Connect(function()
