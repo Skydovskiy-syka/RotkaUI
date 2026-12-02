@@ -25,7 +25,7 @@ __modules['Assets'] = function(script)
 
 	local Assets = {
 		-- Логотип (круглый "атом" в левом верхнем углу). Используется: HUD -> Watermark.
-		Logo = "rbxassetid://0",
+		Logo = "rbxassetid://107544393799555",
 
 		Icons = {
 			-- Иконка колонки "Player" в ClickGUI (заголовок колонки, слева).
