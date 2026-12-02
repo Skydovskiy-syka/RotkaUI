@@ -24,7 +24,7 @@ local LocalPlayer = Players.LocalPlayer
 --=====================================================================
 local Assets = {
 	-- Main logo. Used in the window brand card and the HUD brand chip.
-	Logo = "rbxassetid://0",
+	Logo = "rbxassetid://71415822020344",
 
 	-- Optional soft drop shadow texture. 0 = procedural fallback (none).
 	Shadow = "rbxassetid://0",
@@ -43,10 +43,10 @@ local Assets = {
 		Speed = "rbxassetid://0",      -- HUD stats: walk speed
 		Keyboard = "rbxassetid://0",   -- Keybinds panel header
 		Bind = "rbxassetid://0",       -- each keybind row
-		Kill = "rbxassetid://0",       -- Kill Feed empty state (crossed swords)
+		Kill = "rbxassetid://87153383617295",       -- Kill Feed empty state (crossed swords)
 		Chevron = "rbxassetid://0",    -- optional chevron replacement
-		Close = "rbxassetid://0",      -- reserved
-		Config = "rbxassetid://0",     -- configs column
+		Close = "rbxassetid://98822298604389",      -- reserved
+		Config = "rbxassetid://120570869280945",     -- configs column
 	},
 }
 
