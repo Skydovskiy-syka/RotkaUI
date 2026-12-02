@@ -29,15 +29,15 @@ __modules['Assets'] = function(script)
 
 		Icons = {
 			-- Иконка колонки "Player" в ClickGUI (заголовок колонки, слева).
-			Home = "rbxassetid://0",
+			Home = "rbxassetid://109208978556420",
 			-- Иконка колонки "Render" в ClickGUI (заголовок колонки, слева).
-			Visuals = "rbxassetid://0",
+			Visuals = "rbxassetid://132146349957456",
 			-- Иконка колонки "Util" в ClickGUI (заголовок колонки, слева).
-			Settings = "rbxassetid://0",
+			Settings = "rbxassetid://110673274561014",
 			-- Иконка в заголовке панели "Keybinds" (HUD).
-			Hud = "rbxassetid://0",
+			Hud = "rbxassetid://102150365193590",
 			-- Скрещённые мечи в панели "Kill Feed" (HUD, пустое состояние).
-			Swords = "rbxassetid://0",
+			Swords = "rbxassetid://87153383617295",
 		},
 	}
 
