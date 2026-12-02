@@ -18,6 +18,7 @@ local function require(target)
 	return __realRequire(target)
 end
 
+
 __modules['Assets'] = function(script)
 	--// Assets.luau
 	--// ВСЕ Asset ID библиотеки живут здесь. Нулевые ID — заменяемые заглушки
@@ -36,6 +37,10 @@ __modules['Assets'] = function(script)
 			Settings = "rbxassetid://110673274561014",
 			-- Иконка в заголовке панели "Keybinds" (HUD).
 			Hud = "rbxassetid://102150365193590",
+			-- Стрелка Dropdown (у функций с настройками и у списка Mode). Лучше белая PNG, смотрит ВНИЗ:
+			-- цвет меняется сам (чёрная/белая), при открытии поворачивается на 180°.
+			-- Пока 0 — вместо неё рисуется обычная буква "v".
+			Arrow = "rbxassetid://107466177907852",
 			-- Скрещённые мечи в панели "Kill Feed" (HUD, пустое состояние).
 			Swords = "rbxassetid://87153383617295",
 		},
@@ -621,6 +626,26 @@ __modules['Library'] = function(script)
 		})
 	end
 
+	--- Стрелка Dropdown: ImageLabel из Assets.Icons.Arrow, а если ID не задан — текстовая "v".
+	local function makeArrow(parent, props)
+		local p = { BackgroundTransparency = 1 }
+		for k, v in pairs(props) do
+			p[k] = v
+		end
+		p.Parent = parent
+		if Assets.IsSet(Assets.Icons.Arrow) then
+			p.Image = Assets.Icons.Arrow
+			p.ImageColor3 = Theme.Text
+			p.ScaleType = Enum.ScaleType.Fit
+			return Create("ImageLabel", p), "ImageColor3"
+		end
+		p.Text = "v"
+		p.FontFace = Util.Font
+		p.TextSize = 10
+		p.TextColor3 = Theme.Text
+		return Create("TextLabel", p), "TextColor3"
+	end
+
 	local function formatValue(v, step)
 		if step >= 1 then
 			return tostring(math.floor(v + 0.5))
@@ -944,9 +969,7 @@ __modules['Library'] = function(script)
 			Size = UDim2.new(1, -14, 1, 0),
 			Position = UDim2.fromOffset(2, 0),
 		})
-		self.Chevron = label(button, {
-			Text = "▾",
-			TextSize = 10,
+		self.Chevron = makeArrow(button, {
 			AnchorPoint = Vector2.new(1, 0.5),
 			Position = UDim2.new(1, -3, 0.5, 0),
 			Size = UDim2.fromOffset(10, 10),
@@ -1083,9 +1106,7 @@ __modules['Library'] = function(script)
 		self.Gradient = window.Gradients:Add(Animations.Gradient(fill, Theme.AccentA, Theme.AccentB))
 
 		self.Label = label(button, { Text = self.Name, TextSize = 11, ZIndex = 2 })
-		self.Arrow = label(button, {
-			Text = "▾",
-			TextSize = 10,
+		self.Arrow, self.ArrowColorProp = makeArrow(button, {
 			AnchorPoint = Vector2.new(1, 0.5),
 			Position = UDim2.new(1, -5, 0.5, 0),
 			Size = UDim2.fromOffset(10, 10),
@@ -1203,7 +1224,7 @@ __modules['Library'] = function(script)
 		self.Gradient:SetActive(state)
 		Tween(self.Cell.Button.Fill, Util.Fast, { BackgroundTransparency = state and 0 or 1 })
 		Tween(self.Label, Util.Fast, { TextColor3 = state and White or Theme.Text })
-		Tween(self.Arrow, Util.Fast, { TextColor3 = state and White or Theme.Text })
+		Tween(self.Arrow, Util.Fast, { [self.ArrowColorProp] = state and White or Theme.Text })
 		if not silent then
 			if self.Callback then
 				task.spawn(self.Callback, state)
