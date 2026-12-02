@@ -1,3 +1,111 @@
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+-- Celestial gui demo libscript ui only
+
+
 --!nonstrict
 --[[
 	CelestialLib — UI-библиотека меню в стиле Celestial (Luau, Roblox)
@@ -109,6 +217,45 @@ end
 
 local function isMove(input: InputObject): boolean
 	return input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch
+end
+
+-- Наведение на группу объектов. Родитель теряет MouseLeave, когда курсор заходит на дочернюю
+-- кнопку, из-за этого анимации «дёргались». Здесь состояние считается по всей группе и
+-- применяется один раз за кадр (task.defer), поэтому Enter/Leave одного кадра не мигают.
+local function bindHover(objects: { GuiObject }, callback: (boolean) -> ())
+	local hovered = {}
+	local shown = false
+	local token = 0
+	local function evaluate()
+		token += 1
+		local mine = token
+		task.defer(function()
+			if mine ~= token then
+				return
+			end
+			local now = false
+			for _, value in pairs(hovered) do
+				if value then
+					now = true
+					break
+				end
+			end
+			if now ~= shown then
+				shown = now
+				callback(now)
+			end
+		end)
+	end
+	for _, obj in ipairs(objects) do
+		obj.MouseEnter:Connect(function()
+			hovered[obj] = true
+			evaluate()
+		end)
+		obj.MouseLeave:Connect(function()
+			hovered[obj] = false
+			evaluate()
+		end)
+	end
 end
 
 local function trim(s: string): string
@@ -563,13 +710,9 @@ function Window:_addTab(name: string, icon: string?, sectionName: string, kind: 
 	btn.MouseButton1Click:Connect(function()
 		self:_selectTab(tab)
 	end)
-	btn.MouseEnter:Connect(function()
-		tab._hover = true
-		self:_refreshTabs(true)
-	end)
-	btn.MouseLeave:Connect(function()
-		tab._hover = false
-		self:_refreshTabs(true)
+	bindHover({ btn }, function(hover)
+		tab._hover = hover
+		self:_refreshTab(tab, true)
 	end)
 
 	table.insert(self.Tabs, tab)
@@ -586,23 +729,27 @@ function Window:AddTab(name: string, icon: string?, section: string?): any
 	return self:_addTab(name, icon, section or "Основные", "grid", false)
 end
 
-function Window:_refreshTabs(animate: boolean)
+function Window:_refreshTab(t: any, animate: boolean)
 	local theme = self.Theme
+	local active = (t == self.CurrentTab)
+	local hover = (t._hover == true)
+	local color = active and theme.Text or (hover and theme.SubText or theme.Muted)
+	local bg = active and 0 or (hover and 0.9 or 1)
+	local pos = UDim2.fromOffset(active and 46 or (hover and 44 or 42), 0)
+	if animate then
+		tween(t.Button, 0.2, { BackgroundTransparency = bg })
+		tween(t.Label, 0.2, { TextColor3 = color, Position = pos })
+	else
+		t.Button.BackgroundTransparency = bg
+		t.Label.TextColor3 = color
+		t.Label.Position = pos
+	end
+	setIconColor(t.Icon, color)
+end
+
+function Window:_refreshTabs(animate: boolean)
 	for _, t in ipairs(self.Tabs) do
-		local active = (t == self.CurrentTab)
-		local hover = (t._hover == true)
-		local color = active and theme.Text or (hover and theme.SubText or theme.Muted)
-		local bg = active and 0 or (hover and 0.9 or 1)
-		local pos = UDim2.fromOffset(active and 46 or (hover and 44 or 42), 0)
-		if animate then
-			tween(t.Button, 0.2, { BackgroundTransparency = bg })
-			tween(t.Label, 0.2, { TextColor3 = color, Position = pos })
-		else
-			t.Button.BackgroundTransparency = bg
-			t.Label.TextColor3 = color
-			t.Label.Position = pos
-		end
-		setIconColor(t.Icon, color)
+		self:_refreshTab(t, animate)
 	end
 end
 
@@ -673,20 +820,7 @@ function Window:_makeCard(parent: Instance, order: number)
 	})
 	corner(fill, 8)
 
-	local scale = create("UIScale", { Parent = card })
-	card.MouseEnter:Connect(function()
-		tween(scale, 0.15, { Scale = 1.02 })
-	end)
-	card.MouseLeave:Connect(function()
-		tween(scale, 0.15, { Scale = 1 })
-	end)
-	card.MouseButton1Down:Connect(function()
-		tween(scale, 0.08, { Scale = 0.97 })
-	end)
-	card.MouseButton1Up:Connect(function()
-		tween(scale, 0.12, { Scale = 1.02 })
-	end)
-	return card, fill, stroke, scale
+	return card, fill, stroke
 end
 
 function Window:_row(parent: Instance, height: number, order: number, clickable: boolean?): any
@@ -749,19 +883,18 @@ function Window:_button(parent: Instance, text: string, pos: UDim2, anchor: Vect
 	corner(btn, 6)
 	self:_gradient(btn, 0)
 
-	local scale = create("UIScale", { Parent = btn })
-	btn.MouseEnter:Connect(function()
-		tween(scale, 0.12, { Scale = 1.05 })
-	end)
-	btn.MouseLeave:Connect(function()
-		tween(scale, 0.12, { Scale = 1 })
+	local hover = false
+	local function paint()
+		tween(btn, 0.12, { BackgroundTransparency = hover and 0.12 or 0 })
+	end
+	bindHover({ btn }, function(h)
+		hover = h
+		paint()
 	end)
 	btn.MouseButton1Down:Connect(function()
-		tween(scale, 0.07, { Scale = 0.94 })
+		tween(btn, 0.06, { BackgroundTransparency = 0.35 })
 	end)
-	btn.MouseButton1Up:Connect(function()
-		tween(scale, 0.1, { Scale = 1.05 })
-	end)
+	btn.MouseButton1Up:Connect(paint)
 	return btn
 end
 
@@ -807,7 +940,7 @@ function Window:_createModule(tab: any, cfg: ModuleConfig): any
 		_optOrder = 0,
 	}, Module)
 
-	local card, fill, stroke, cardScale = self:_makeCard(tab.Page, order)
+	local card, fill, stroke = self:_makeCard(tab.Page, order)
 	card.Name = cfg.Name
 	local fillGradient = self:_gradient(fill, (order % 2 == 0) and 195 or 15)
 
@@ -896,7 +1029,6 @@ function Window:_createModule(tab: any, cfg: ModuleConfig): any
 	mod.GearIcon = gearIcon
 	mod.BindLabel = bindLabel
 	mod.FillGradient = fillGradient
-	mod.CardScale = cardScale
 
 	card.MouseButton1Click:Connect(function()
 		mod:Toggle()
@@ -915,13 +1047,9 @@ function Window:_createModule(tab: any, cfg: ModuleConfig): any
 	clip.MouseButton1Click:Connect(function()
 		mod:_beginBind()
 	end)
-	card.MouseEnter:Connect(function()
-		if not mod.Enabled then
-			tween(stroke, 0.12, { Color = rgb(74, 74, 74) })
-		end
-	end)
-	card.MouseLeave:Connect(function()
-		tween(stroke, 0.12, { Color = self.Theme.Stroke })
+	bindHover({ card, gear, clip }, function(hover)
+		mod._hover = hover
+		mod:_refresh(true)
 	end)
 
 	table.insert(self.Modules, mod)
@@ -940,30 +1068,17 @@ end
 
 function Module:_refresh(animate: boolean)
 	local on = self.Enabled
-	local fillT = on and 0 or 1
+	local hover = (self._hover == true)
+	local fillT = on and 0 or (hover and 0.93 or 1)
 	local strokeT = on and 1 or 0
+	local strokeC = (hover and not on) and rgb(78, 78, 78) or self.Window.Theme.Stroke
 	if animate then
-		tween(self.Fill, 0.25, { BackgroundTransparency = fillT })
-		tween(self.Stroke, 0.25, { Transparency = strokeT })
+		tween(self.Fill, 0.2, { BackgroundTransparency = fillT })
+		tween(self.Stroke, 0.2, { Transparency = strokeT, Color = strokeC })
 	else
 		self.Fill.BackgroundTransparency = fillT
 		self.Stroke.Transparency = strokeT
-	end
-
-	-- медленное вращение градиента, пока модуль включён
-	if on then
-		if not self._spin then
-			local grad = self.FillGradient
-			self._spin = TweenService:Create(
-				grad,
-				TweenInfo.new(8, Enum.EasingStyle.Linear, Enum.EasingDirection.Out, -1),
-				{ Rotation = grad.Rotation + 360 }
-			)
-			self._spin:Play()
-		end
-	elseif self._spin then
-		self._spin:Cancel()
-		self._spin = nil
+		self.Stroke.Color = strokeC
 	end
 end
 
@@ -974,10 +1089,6 @@ function Module:SetEnabled(state: boolean, silent: boolean?)
 	end
 	self.Enabled = state
 	self:_refresh(true)
-	local scale = self.CardScale
-	tween(scale, 0.1, { Scale = 1.07 }).Completed:Once(function()
-		tween(scale, 0.25, { Scale = 1.02 }, Enum.EasingStyle.Back)
-	end)
 	if self.Callback and not silent then
 		task.spawn(self.Callback, state)
 	end
@@ -1078,10 +1189,10 @@ function Module:_ensureSettings(): any
 		})
 	end
 	closeBtn.MouseEnter:Connect(function()
-		tween(closeBtn, 0.2, { Rotation = 90 }, Enum.EasingStyle.Back)
+		tween(closeBtn, 0.2, { Rotation = 90 }, Enum.EasingStyle.Quint)
 	end)
 	closeBtn.MouseLeave:Connect(function()
-		tween(closeBtn, 0.2, { Rotation = 0 }, Enum.EasingStyle.Back)
+		tween(closeBtn, 0.2, { Rotation = 0 }, Enum.EasingStyle.Quint)
 	end)
 	closeBtn.MouseButton1Click:Connect(function()
 		self:SetSettingsOpen(false)
@@ -1192,7 +1303,7 @@ function Module:_applyPanel()
 		panel.Visible = true
 		win:_raisePanel(panel)
 		tween(panel, 0.25, { GroupTransparency = 0 })
-		tween(scale, 0.3, { Scale = win._baseScale }, Enum.EasingStyle.Back)
+		tween(scale, 0.3, { Scale = win._baseScale }, Enum.EasingStyle.Quint)
 	else
 		local t = tween(panel, 0.18, { GroupTransparency = 1 })
 		tween(scale, 0.18, { Scale = win._baseScale * 0.92 })
@@ -1353,7 +1464,7 @@ function Module:AddSlider(cfg: { Name: string, Min: number?, Max: number?, Defau
 
 	local function render()
 		local alpha = (opt.Value - min) / (max - min)
-		tween(fillBar, 0.08, { Size = UDim2.fromScale(alpha, 1) })
+		fillBar.Size = UDim2.fromScale(alpha, 1)
 		valueLbl.Text = format(opt.Value)
 	end
 	render()
@@ -1504,7 +1615,7 @@ function Module:AddDropdown(cfg: { Name: string, Options: { string }, Default: s
 		btn.MouseButton1Click:Connect(function()
 			opt:Set(name)
 			list.Visible = false
-			tween(arrow, 0.25, { Rotation = 0 }, Enum.EasingStyle.Back)
+			tween(arrow, 0.25, { Rotation = 0 }, Enum.EasingStyle.Quint)
 		end)
 	end
 	win:_bind(function()
@@ -1514,7 +1625,7 @@ function Module:AddDropdown(cfg: { Name: string, Options: { string }, Default: s
 	header.MouseButton1Click:Connect(function()
 		local open = not list.Visible
 		list.Visible = open
-		tween(arrow, 0.25, { Rotation = open and 180 or 0 }, Enum.EasingStyle.Back)
+		tween(arrow, 0.25, { Rotation = open and 180 or 0 }, Enum.EasingStyle.Quint)
 		if open then
 			for i, name in ipairs(cfg.Options) do
 				local b = buttons[name]
@@ -1573,7 +1684,6 @@ function Window:_renderThemes()
 			ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
 			Parent = card,
 		})
-		local scale = create("UIScale", { Parent = card })
 
 		create("TextLabel", {
 			BackgroundTransparency = 1,
@@ -1622,23 +1732,21 @@ function Window:_renderThemes()
 			Parent = badge,
 		})
 
+		local selected = false
+		local hovered = false
+		local function paintStroke()
+			tween(st, 0.2, { Transparency = selected and 0 or (hovered and 0.55 or 1) })
+		end
 		self:_bind(function(current)
 			if not card.Parent then
 				return
 			end
-			tween(st, 0.2, { Transparency = (current == theme) and 0 or 1 })
+			selected = (current == theme)
+			paintStroke()
 		end)
-		card.MouseEnter:Connect(function()
-			tween(scale, 0.15, { Scale = 1.03 })
-		end)
-		card.MouseLeave:Connect(function()
-			tween(scale, 0.15, { Scale = 1 })
-		end)
-		card.MouseButton1Down:Connect(function()
-			tween(scale, 0.08, { Scale = 0.96 })
-		end)
-		card.MouseButton1Up:Connect(function()
-			tween(scale, 0.12, { Scale = 1.03 })
+		bindHover({ card }, function(h)
+			hovered = h
+			paintStroke()
 		end)
 		card.MouseButton1Click:Connect(function()
 			self:SetTheme(theme)
@@ -1792,7 +1900,7 @@ function Window:SetVisible(state: boolean)
 	if state then
 		self.Main.Visible = true
 		tween(self.Main, 0.25, { GroupTransparency = 0 })
-		tween(self._scale, 0.32, { Scale = self._baseScale }, Enum.EasingStyle.Back)
+		tween(self._scale, 0.32, { Scale = self._baseScale }, Enum.EasingStyle.Quint)
 		if self._blur then
 			tween(self._blur, 0.3, { Size = 18 })
 		end
@@ -2240,10 +2348,10 @@ function Window:_build(config: WindowConfig, player: Player)
 		tween(themeIcon, 0.15, { [colorProp] = rgb(190, 190, 190) })
 	end)
 	folderBtn.MouseEnter:Connect(function()
-		tween(folderIcon, 0.2, { Rotation = -12 }, Enum.EasingStyle.Back)
+		tween(folderIcon, 0.2, { Rotation = -12 }, Enum.EasingStyle.Quint)
 	end)
 	folderBtn.MouseLeave:Connect(function()
-		tween(folderIcon, 0.2, { Rotation = 0 }, Enum.EasingStyle.Back)
+		tween(folderIcon, 0.2, { Rotation = 0 }, Enum.EasingStyle.Quint)
 	end)
 
 	local topLine = create("Frame", {
