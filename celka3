@@ -14,23 +14,23 @@ local Players = game:GetService("Players")
 ----------------------------------------------------------------------
 local PLACEHOLDER = "rbxassetid://86451356820604"
 local Assets = {
-	Logo = "rbxassetid://126946433097009", -- sidebar logo (top-left of window)
+	Logo = "rbxassetid://71415822020344", -- sidebar logo (top-left of window)
 	Icons = {
-		Home = PLACEHOLDER,
-		Visuals = PLACEHOLDER,
-		Settings = PLACEHOLDER,
-		Hud = PLACEHOLDER,
+		Home = "95626066069161",
+		Visuals = "95626066069161",
+		Settings = "70445818535737",
+		Hud = "95626066069161",
 		Gear = PLACEHOLDER, -- gear next to feature name (rotates on hover / press)
-		Bind = PLACEHOLDER, -- shown when a feature has a bind
-		Arrow = PLACEHOLDER, -- dropdown arrow
-		Search = PLACEHOLDER, -- search field icon
+		Bind = "99134701029849", -- shown when a feature has a bind
+		Arrow = "", -- dropdown arrow
+		Search = "77792594034833", -- search field icon
 		Combat = "rbxassetid://73997365991452", -- sidebar tab icons
 		Movement = "rbxassetid://78614805639512",
-		Render = PLACEHOLDER,
-		Player = PLACEHOLDER,
-		Util = PLACEHOLDER,
-		Configs = PLACEHOLDER,
-		Themes = PLACEHOLDER,
+		Render = "132146349957456",
+		Player = "109208978556420",
+		Util = "110673274561014",
+		Configs = "120570869280945",
+		Themes = "132762661426158",
 	},
 }
 
