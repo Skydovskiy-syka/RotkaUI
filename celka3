@@ -837,7 +837,52 @@ function Window:AddTab(name, opts)
 	local btn = create("TextButton", { Size = UDim2.new(1, 0, 0, 34), BackgroundTransparency = 1, Text = "", AutoButtonColor = false, LayoutOrder = self._tabOrder, Parent = self.TabList })
 	tab.Fill = create("Frame", { Size = UDim2.fromScale(1, 1), BackgroundColor3 = Theme.Text, BackgroundTransparency = 1, BorderSizePixel = 0, Parent = btn }, { corner(9) })
 	gradientFill(tab.Fill, btn)
-	create("ImageLabel", { Size = UDim2.fromOffset(18, 18), Position = UDim2.fromOffset(10, 8), BackgroundTransparency = 1, Image = Assets.Icons[opts.Icon or name] or "", Parent = btn })
+	-- Tab icon: show a glyph when no asset is configured, and keep it as a
+	-- fallback until Roblox successfully loads a configured image.
+	local iconName = opts.Icon or name
+	local tabIconAsset = Assets.Icons[iconName]
+	local tabIconGlyphs = {
+		Combat = "⚔",
+		Movement = "➤",
+		Render = "◈",
+		Player = "♙",
+		Util = "⌘",
+		Configs = "▤",
+		Themes = "◐",
+		Home = "⌂",
+		Visuals = "◉",
+		Settings = "⚙",
+	}
+	local glyph = tabIconGlyphs[iconName] or string.sub(tostring(name), 1, 1)
+	local glyphLabel = create("TextLabel", {
+		Size = UDim2.fromOffset(18, 18),
+		Position = UDim2.fromOffset(10, 8),
+		BackgroundTransparency = 1,
+		Text = glyph,
+		TextSize = 16,
+		Font = Theme.Font,
+		TextColor3 = Theme.Text,
+		TextXAlignment = Enum.TextXAlignment.Center,
+		TextYAlignment = Enum.TextYAlignment.Center,
+		Parent = btn,
+	})
+	if tabIconAsset and tabIconAsset ~= PLACEHOLDER and tabIconAsset ~= "" then
+		local tabIconImage = create("ImageLabel", {
+			Size = UDim2.fromOffset(18, 18),
+			Position = UDim2.fromOffset(10, 8),
+			BackgroundTransparency = 1,
+			Image = tabIconAsset,
+			Visible = false,
+			Parent = btn,
+		})
+		local function updateTabIcon()
+			local loaded = tabIconImage.IsLoaded
+			tabIconImage.Visible = loaded
+			glyphLabel.Visible = not loaded
+		end
+		tabIconImage:GetPropertyChangedSignal("IsLoaded"):Connect(updateTabIcon)
+		updateTabIcon()
+	end
 	tab.Label = label({ Size = UDim2.new(1, -40, 1, 0), Position = UDim2.fromOffset(38, 0), Text = name, TextSize = 15, Parent = btn })
 	tab.Frame = create("Frame", { Name = name, Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Visible = false, Parent = self.Content },
 		{ create("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder }) })
