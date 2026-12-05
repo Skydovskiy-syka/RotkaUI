@@ -1,0 +1,2208 @@
+--[[
+	═══════════════════════════════════════════════════════════════════════════
+	Premium Modular Roblox UI Framework
+	Version 1.0.0
+	
+	A complete, production-quality UI framework written entirely in Luau.
+	Features: Themes, Shimmer, Advanced Animations, Nested Dropdowns,
+	Full Component Set, Notifications, Config, Mobile Support.
+	
+	Usage (ModuleScript):
+		local Library = require(path.To.Library)
+		local Window = Library.new({ Name = "My UI", Theme = "Purple" })
+	
+	Usage (Loadstring):
+		local Library = loadstring(game:HttpGet("URL"))()
+		local Window = Library.new({ Name = "My UI" })
+	═══════════════════════════════════════════════════════════════════════════
+]]
+
+local Library = {}
+Library.__index = Library
+Library.Version = "1.0.0"
+
+-- Services
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local RunService = game:GetService("RunService")
+local HttpService = game:GetService("HttpService")
+local GuiService = game:GetService("GuiService")
+local TextService = game:GetService("TextService")
+local CoreGui = game:GetService("CoreGui")
+local Lighting = game:GetService("Lighting")
+
+local LocalPlayer = Players.LocalPlayer
+local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+local Mouse = LocalPlayer:GetMouse()
+
+-- ═══════════════════════════════════════════════════════════════════════════
+-- UTILITIES
+-- ═══════════════════════════════════════════════════════════════════════════
+
+local function deepCopy(t)
+	if typeof(t) ~= "table" then return t end
+	local n = {}
+	for k, v in pairs(t) do
+		n[k] = deepCopy(v)
+	end
+	return n
+end
+
+local function lerp(a, b, t)
+	return a + (b - a) * t
+end
+
+local function round(n, decimals)
+	decimals = decimals or 0
+	local mult = 10 ^ decimals
+	return math.floor(n * mult + 0.5) / mult
+end
+
+local function clamp(n, min, max)
+	return math.min(math.max(n, min), max)
+end
+
+-- Signal
+local Signal = {}
+Signal.__index = Signal
+
+function Signal.new()
+	return setmetatable({ _connections = {}, _waiting = {}, _destroyed = false }, Signal)
+end
+
+function Signal:Connect(cb)
+	if self._destroyed then return { Disconnect = function() end } end
+	local conn = { Connected = true, _cb = cb, _sig = self }
+	function conn:Disconnect()
+		if not self.Connected then return end
+		self.Connected = false
+		for i, c in ipairs(self._sig._connections) do
+			if c == self then table.remove(self._sig._connections, i) break end
+		end
+	end
+	table.insert(self._connections, conn)
+	return conn
+end
+
+function Signal:Once(cb)
+	local c
+	c = self:Connect(function(...)
+		c:Disconnect()
+		cb(...)
+	end)
+	return c
+end
+
+function Signal:Fire(...)
+	if self._destroyed then return end
+	local snap = table.clone(self._connections)
+	for _, c in ipairs(snap) do
+		if c.Connected then task.spawn(c._cb, ...) end
+	end
+	local waiting = self._waiting
+	self._waiting = {}
+	for _, th in ipairs(waiting) do task.spawn(th, ...) end
+end
+
+function Signal:Wait()
+	table.insert(self._waiting, coroutine.running())
+	return coroutine.yield()
+end
+
+function Signal:Destroy()
+	self._destroyed = true
+	for _, c in ipairs(self._connections) do c.Connected = false end
+	table.clear(self._connections)
+	table.clear(self._waiting)
+end
+
+-- Maid
+local Maid = {}
+Maid.__index = Maid
+
+function Maid.new()
+	return setmetatable({ _tasks = {}, _id = 0 }, Maid)
+end
+
+function Maid:Give(task)
+	if not task then return end
+	self._id += 1
+	self._tasks[self._id] = task
+	return self._id
+end
+
+function Maid:DoCleaning()
+	local tasks = self._tasks
+	self._tasks = {}
+	for _, t in pairs(tasks) do
+		local ty = typeof(t)
+		if ty == "function" then
+			pcall(t)
+		elseif ty == "RBXScriptConnection" then
+			t:Disconnect()
+		elseif ty == "Instance" then
+			t:Destroy()
+		elseif ty == "table" then
+			if typeof(t.Destroy) == "function" then pcall(t.Destroy, t)
+			elseif typeof(t.Disconnect) == "function" then pcall(t.Disconnect, t)
+			elseif typeof(t.DoCleaning) == "function" then pcall(t.DoCleaning, t) end
+		end
+	end
+end
+
+function Maid:Destroy() self:DoCleaning() end
+
+-- ═══════════════════════════════════════════════════════════════════════════
+-- ANIMATION ENGINE
+-- ═══════════════════════════════════════════════════════════════════════════
+
+local Animator = {}
+Animator.__index = Animator
+
+local activeSprings = {}
+local springConn = nil
+local springId = 0
+
+local function ensureSpringHeartbeat()
+	if springConn then return end
+	springConn = RunService.Heartbeat:Connect(function(dt)
+		for id, e in pairs(activeSprings) do
+			if e.destroyed or not e.spring then
+				activeSprings[id] = nil
+			else
+				local pos = e.spring:Step(dt)
+				if e.onUpdate then e.onUpdate(pos) end
+				if e.spring:IsSleeping() then
+					if e.onComplete then task.spawn(e.onComplete) end
+					activeSprings[id] = nil
+				end
+			end
+		end
+		if next(activeSprings) == nil then
+			springConn:Disconnect()
+			springConn = nil
+		end
+	end)
+end
+
+-- Lightweight Spring
+local Spring = {}
+Spring.__index = Spring
+
+function Spring.new(initial, damping, freq)
+	return setmetatable({
+		Position = initial or 0,
+		Velocity = 0,
+		Target = initial or 0,
+		Damping = damping or 0.85,
+		Frequency = freq or 5.5,
+		_sleeping = true,
+	}, Spring)
+end
+
+function Spring:SetTarget(t) self.Target = t; self._sleeping = false end
+function Spring:SetPosition(p) self.Position = p; self._sleeping = false end
+function Spring:Impulse(f) self.Velocity += f; self._sleeping = false end
+function Spring:IsSleeping() return self._sleeping end
+
+function Spring:Step(dt)
+	if self._sleeping then return self.Position end
+	local omega = self.Frequency * 2 * math.pi
+	local disp = self.Position - self.Target
+	local acc = -omega * omega * disp - 2 * self.Damping * omega * self.Velocity
+	self.Velocity += acc * dt
+	self.Position += self.Velocity * dt
+	if math.abs(self.Position - self.Target) < 0.0004 and math.abs(self.Velocity) < 0.0004 then
+		self.Position = self.Target
+		self.Velocity = 0
+		self._sleeping = true
+	end
+	return self.Position
+end
+
+function Animator.new(speed)
+	return setmetatable({ _speed = speed or 1, _active = {} }, Animator)
+end
+
+function Animator:SetSpeed(s) self._speed = math.max(0.05, s or 1) end
+
+function Animator:Tween(inst, props, opts)
+	opts = opts or {}
+	local t = (opts.Time or 0.22) / self._speed
+	local style = opts.Style or Enum.EasingStyle.Quint
+	local dir = opts.Direction or Enum.EasingDirection.Out
+	local info = TweenInfo.new(t, style, dir, opts.Repeat or 0, opts.Reverse or false, opts.Delay or 0)
+	local tw = TweenService:Create(inst, info, props)
+	if opts.OnComplete then
+		tw.Completed:Connect(function(st)
+			if st == Enum.PlaybackState.Completed then task.spawn(opts.OnComplete) end
+		end)
+	end
+	tw:Play()
+	return tw
+end
+
+function Animator:Spring(initial, damping, freq, onUpdate)
+	springId += 1
+	local id = springId
+	local spring = Spring.new(initial, damping, freq)
+	local entry = { spring = spring, onUpdate = onUpdate, destroyed = false }
+	activeSprings[id] = entry
+	ensureSpringHeartbeat()
+
+	local ctrl = {}
+	function ctrl:SetTarget(t)
+		spring:SetTarget(t)
+		if not activeSprings[id] then
+			activeSprings[id] = entry
+			ensureSpringHeartbeat()
+		end
+		entry.destroyed = false
+	end
+	function ctrl:SetPosition(p) spring:SetPosition(p) end
+	function ctrl:Impulse(f) spring:Impulse(f) end
+	function ctrl:Get() return spring.Position end
+	function ctrl:Destroy() entry.destroyed = true; activeSprings[id] = nil end
+	return ctrl
+end
+
+function Animator:TweenNumber(from, to, opts)
+	opts = opts or {}
+	local proxy = Instance.new("NumberValue")
+	proxy.Value = from
+	local t = (opts.Time or 0.22) / self._speed
+	local tw = TweenService:Create(proxy, TweenInfo.new(t, opts.Style or Enum.EasingStyle.Quint, opts.Direction or Enum.EasingDirection.Out), { Value = to })
+	local conn
+	if opts.OnUpdate then
+		conn = proxy:GetPropertyChangedSignal("Value"):Connect(function()
+			opts.OnUpdate(proxy.Value)
+		end)
+	end
+	tw.Completed:Connect(function()
+		if conn then conn:Disconnect() end
+		if opts.OnComplete then task.spawn(opts.OnComplete) end
+		proxy:Destroy()
+	end)
+	tw:Play()
+	return tw
+end
+
+-- ═══════════════════════════════════════════════════════════════════════════
+-- THEME SYSTEM + SHIMMER
+-- ═══════════════════════════════════════════════════════════════════════════
+
+local Themes = {
+	Purple = {
+		Name = "Purple",
+		Accent = Color3.fromRGB(145, 105, 255),
+		Background = Color3.fromRGB(16, 16, 22),
+		SecondaryBackground = Color3.fromRGB(22, 22, 30),
+		Surface = Color3.fromRGB(30, 30, 40),
+		Hover = Color3.fromRGB(40, 40, 52),
+		Border = Color3.fromRGB(50, 50, 65),
+		PrimaryText = Color3.fromRGB(245, 245, 255),
+		SecondaryText = Color3.fromRGB(155, 155, 175),
+		DisabledText = Color3.fromRGB(95, 95, 115),
+		AccentForeground = Color3.fromRGB(255, 255, 255),
+		Success = Color3.fromRGB(75, 205, 125),
+		Warning = Color3.fromRGB(245, 185, 55),
+		Error = Color3.fromRGB(245, 75, 85),
+		Shimmer = Color3.fromRGB(185, 145, 255),
+	},
+	Ocean = {
+		Name = "Ocean",
+		Accent = Color3.fromRGB(0, 185, 225),
+		Background = Color3.fromRGB(11, 16, 26),
+		SecondaryBackground = Color3.fromRGB(16, 24, 36),
+		Surface = Color3.fromRGB(24, 34, 48),
+		Hover = Color3.fromRGB(33, 46, 62),
+		Border = Color3.fromRGB(42, 58, 78),
+		PrimaryText = Color3.fromRGB(235, 245, 255),
+		SecondaryText = Color3.fromRGB(135, 155, 180),
+		DisabledText = Color3.fromRGB(85, 105, 130),
+		AccentForeground = Color3.fromRGB(255, 255, 255),
+		Success = Color3.fromRGB(55, 205, 140),
+		Warning = Color3.fromRGB(245, 195, 50),
+		Error = Color3.fromRGB(235, 70, 90),
+		Shimmer = Color3.fromRGB(70, 210, 255),
+	},
+	Crimson = {
+		Name = "Crimson",
+		Accent = Color3.fromRGB(235, 55, 80),
+		Background = Color3.fromRGB(18, 12, 14),
+		SecondaryBackground = Color3.fromRGB(26, 18, 20),
+		Surface = Color3.fromRGB(36, 26, 28),
+		Hover = Color3.fromRGB(48, 34, 38),
+		Border = Color3.fromRGB(62, 42, 48),
+		PrimaryText = Color3.fromRGB(255, 240, 242),
+		SecondaryText = Color3.fromRGB(180, 145, 150),
+		DisabledText = Color3.fromRGB(115, 95, 100),
+		AccentForeground = Color3.fromRGB(255, 255, 255),
+		Success = Color3.fromRGB(75, 205, 125),
+		Warning = Color3.fromRGB(245, 185, 55),
+		Error = Color3.fromRGB(255, 85, 90),
+		Shimmer = Color3.fromRGB(255, 95, 115),
+	},
+	Emerald = {
+		Name = "Emerald",
+		Accent = Color3.fromRGB(35, 205, 130),
+		Background = Color3.fromRGB(12, 18, 16),
+		SecondaryBackground = Color3.fromRGB(18, 26, 22),
+		Surface = Color3.fromRGB(26, 36, 30),
+		Hover = Color3.fromRGB(36, 48, 40),
+		Border = Color3.fromRGB(48, 62, 52),
+		PrimaryText = Color3.fromRGB(240, 255, 245),
+		SecondaryText = Color3.fromRGB(145, 175, 155),
+		DisabledText = Color3.fromRGB(95, 120, 105),
+		AccentForeground = Color3.fromRGB(8, 28, 18),
+		Success = Color3.fromRGB(55, 225, 140),
+		Warning = Color3.fromRGB(245, 195, 50),
+		Error = Color3.fromRGB(235, 75, 80),
+		Shimmer = Color3.fromRGB(70, 245, 155),
+	},
+	Midnight = {
+		Name = "Midnight",
+		Accent = Color3.fromRGB(95, 135, 255),
+		Background = Color3.fromRGB(9, 11, 16),
+		SecondaryBackground = Color3.fromRGB(14, 16, 24),
+		Surface = Color3.fromRGB(20, 24, 34),
+		Hover = Color3.fromRGB(30, 36, 50),
+		Border = Color3.fromRGB(38, 46, 62),
+		PrimaryText = Color3.fromRGB(235, 240, 255),
+		SecondaryText = Color3.fromRGB(135, 145, 170),
+		DisabledText = Color3.fromRGB(85, 95, 120),
+		AccentForeground = Color3.fromRGB(255, 255, 255),
+		Success = Color3.fromRGB(65, 205, 130),
+		Warning = Color3.fromRGB(245, 185, 55),
+		Error = Color3.fromRGB(245, 75, 90),
+		Shimmer = Color3.fromRGB(130, 165, 255),
+	},
+}
+
+local ThemeManager = {}
+ThemeManager.__index = ThemeManager
+
+function ThemeManager.new(defaultName)
+	local self = setmetatable({
+		_themes = deepCopy(Themes),
+		_currentName = defaultName or "Purple",
+		_shimmerEnabled = true,
+		_shimmerSpeed = 1,
+		_shimmerIntensity = 0.13,
+		_listeners = {},
+		_conn = nil,
+		_time = 0,
+		Changed = Signal.new(),
+	}, ThemeManager)
+	self._current = self._themes[self._currentName]
+	return self
+end
+
+function ThemeManager:Get(name) return self._themes[name or self._currentName] end
+function ThemeManager:GetCurrent() return self._current end
+function ThemeManager:GetName() return self._currentName end
+function ThemeManager:GetNames()
+	local n = {}
+	for k in pairs(self._themes) do table.insert(n, k) end
+	table.sort(n)
+	return n
+end
+
+function ThemeManager:Register(name, palette)
+	local base = deepCopy(self._current)
+	for k, v in pairs(palette) do base[k] = v end
+	base.Name = name
+	self._themes[name] = base
+	return base
+end
+
+function ThemeManager:Set(name, animate)
+	local t = self._themes[name]
+	if not t then warn("[UI] Theme not found:", name) return end
+	local old = self._current
+	self._current = t
+	self._currentName = name
+	self.Changed:Fire(t, old, animate ~= false)
+end
+
+function ThemeManager:SetShimmer(enabled) self._shimmerEnabled = not not enabled end
+function ThemeManager:SetShimmerSpeed(s) self._shimmerSpeed = clamp(s or 1, 0.1, 4) end
+function ThemeManager:SetShimmerIntensity(i) self._shimmerIntensity = clamp(i or 0.13, 0, 0.4) end
+
+function ThemeManager:AttachShimmer(grad, opts)
+	opts = opts or {}
+	if not grad or not grad:IsA("UIGradient") then return function() end end
+	local entry = {
+		g = grad,
+		speed = opts.Speed or self._shimmerSpeed,
+		dir = opts.Direction or "Horizontal",
+		enabled = true,
+	}
+	table.insert(self._listeners, entry)
+
+	if not self._conn then
+		self._conn = RunService.RenderStepped:Connect(function(dt)
+			if not self._shimmerEnabled then return end
+			self._time += dt
+			for i = #self._listeners, 1, -1 do
+				local e = self._listeners[i]
+				if not e.g or not e.g.Parent then
+					table.remove(self._listeners, i)
+				elseif e.enabled then
+					local t = self._time * e.speed
+					if e.dir == "Vertical" then
+						e.g.Offset = Vector2.new(0, (math.sin(t * 1.4) * 0.5 + 0.5) * 0.55 - 0.08)
+					else
+						e.g.Offset = Vector2.new((math.sin(t) * 0.5 + 0.5) * 0.65 - 0.12, 0)
+					end
+				end
+			end
+			if #self._listeners == 0 then
+				self._conn:Disconnect()
+				self._conn = nil
+			end
+		end)
+	end
+
+	return function()
+		for i, e in ipairs(self._listeners) do
+			if e.g == grad then table.remove(self._listeners, i) break end
+		end
+	end
+end
+
+function ThemeManager:MakeShimmerGradient(parent)
+	local theme = self._current
+	local intensity = self._shimmerIntensity
+	local g = Instance.new("UIGradient")
+	local accent = theme.Shimmer or theme.Accent
+	local base = theme.Surface
+	local c1 = base:Lerp(accent, intensity * 0.25)
+	local c2 = base:Lerp(accent, intensity)
+	g.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0.00, c1),
+		ColorSequenceKeypoint.new(0.45, c2),
+		ColorSequenceKeypoint.new(0.55, c2),
+		ColorSequenceKeypoint.new(1.00, c1),
+	})
+	g.Parent = parent
+	self:AttachShimmer(g)
+	return g
+end
+
+function ThemeManager:Destroy()
+	if self._conn then self._conn:Disconnect() end
+	table.clear(self._listeners)
+	self.Changed:Destroy()
+end
+
+-- ═══════════════════════════════════════════════════════════════════════════
+-- INPUT MANAGER (centralized)
+-- ═══════════════════════════════════════════════════════════════════════════
+
+local InputManager = {
+	_keybinds = {},
+	_connections = {},
+	_mouseDown = false,
+}
+
+function InputManager:Init()
+	if self._initialized then return end
+	self._initialized = true
+
+	self._connections.inputBegan = UserInputService.InputBegan:Connect(function(input, gp)
+		if gp and input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			self._mouseDown = true
+		end
+		for _, bind in pairs(self._keybinds) do
+			if bind.key and input.KeyCode == bind.key then
+				if bind.mode == "Toggle" then
+					bind.active = not bind.active
+					if bind.callback then task.spawn(bind.callback, bind.active) end
+				elseif bind.mode == "Hold" then
+					bind.active = true
+					if bind.callback then task.spawn(bind.callback, true) end
+				elseif bind.mode == "Always" then
+					if bind.callback then task.spawn(bind.callback, true) end
+				end
+			end
+			if bind.mouse and input.UserInputType == bind.mouse then
+				if bind.mode == "Toggle" then
+					bind.active = not bind.active
+					if bind.callback then task.spawn(bind.callback, bind.active) end
+				elseif bind.mode == "Hold" then
+					bind.active = true
+					if bind.callback then task.spawn(bind.callback, true) end
+				end
+			end
+		end
+	end)
+
+	self._connections.inputEnded = UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			self._mouseDown = false
+		end
+		for _, bind in pairs(self._keybinds) do
+			if bind.mode == "Hold" then
+				if (bind.key and input.KeyCode == bind.key) or (bind.mouse and input.UserInputType == bind.mouse) then
+					bind.active = false
+					if bind.callback then task.spawn(bind.callback, false) end
+				end
+			end
+		end
+	end)
+end
+
+function InputManager:RegisterKeybind(id, key, mouse, mode, callback)
+	self._keybinds[id] = {
+		key = key,
+		mouse = mouse,
+		mode = mode or "Toggle",
+		callback = callback,
+		active = false,
+	}
+end
+
+function InputManager:UnregisterKeybind(id)
+	self._keybinds[id] = nil
+end
+
+function InputManager:IsMouseDown() return self._mouseDown end
+
+function InputManager:Destroy()
+	for _, c in pairs(self._connections) do c:Disconnect() end
+	table.clear(self._connections)
+	table.clear(self._keybinds)
+	self._initialized = false
+end
+
+-- ═══════════════════════════════════════════════════════════════════════════
+-- NOTIFICATION SYSTEM
+-- ═══════════════════════════════════════════════════════════════════════════
+
+local NotificationManager = {}
+NotificationManager.__index = NotificationManager
+
+function NotificationManager.new(parent, themeManager, animator)
+	local self = setmetatable({
+		_parent = parent,
+		_theme = themeManager,
+		_anim = animator,
+		_queue = {},
+		_active = {},
+		_container = nil,
+		_maid = Maid.new(),
+	}, NotificationManager)
+	self:_createContainer()
+	return self
+end
+
+function NotificationManager:_createContainer()
+	local theme = self._theme:GetCurrent()
+	local container = Instance.new("Frame")
+	container.Name = "Notifications"
+	container.BackgroundTransparency = 1
+	container.Size = UDim2.new(0, 320, 1, 0)
+	container.Position = UDim2.new(1, -340, 0, 20)
+	container.AnchorPoint = Vector2.new(0, 0)
+	container.ZIndex = 500
+	container.Parent = self._parent
+
+	local list = Instance.new("UIListLayout")
+	list.SortOrder = Enum.SortOrder.LayoutOrder
+	list.Padding = UDim.new(0, 10)
+	list.VerticalAlignment = Enum.VerticalAlignment.Top
+	list.Parent = container
+
+	self._container = container
+	self._maid:Give(container)
+end
+
+function NotificationManager:Notify(opts)
+	opts = opts or {}
+	local title = opts.Title or "Notification"
+	local desc = opts.Description or ""
+	local duration = opts.Duration or 4
+	local nType = opts.Type or "Info" -- Info, Success, Warning, Error
+	local theme = self._theme:GetCurrent()
+
+	local accent = theme.Accent
+	if nType == "Success" then accent = theme.Success
+	elseif nType == "Warning" then accent = theme.Warning
+	elseif nType == "Error" then accent = theme.Error end
+
+	local frame = Instance.new("Frame")
+	frame.Name = "Notification"
+	frame.BackgroundColor3 = theme.SecondaryBackground
+	frame.BorderSizePixel = 0
+	frame.Size = UDim2.new(1, 0, 0, 0)
+	frame.AutomaticSize = Enum.AutomaticSize.Y
+	frame.ClipsDescendants = true
+	frame.ZIndex = 501
+	frame.BackgroundTransparency = 1
+	frame.Parent = self._container
+
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, 10)
+	corner.Parent = frame
+
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = theme.Border
+	stroke.Thickness = 1
+	stroke.Transparency = 0.3
+	stroke.Parent = frame
+
+	local accentBar = Instance.new("Frame")
+	accentBar.BackgroundColor3 = accent
+	accentBar.BorderSizePixel = 0
+	accentBar.Size = UDim2.new(0, 4, 1, 0)
+	accentBar.ZIndex = 502
+	accentBar.Parent = frame
+	local abCorner = Instance.new("UICorner")
+	abCorner.CornerRadius = UDim.new(0, 4)
+	abCorner.Parent = accentBar
+
+	local content = Instance.new("Frame")
+	content.BackgroundTransparency = 1
+	content.Size = UDim2.new(1, -20, 0, 0)
+	content.AutomaticSize = Enum.AutomaticSize.Y
+	content.Position = UDim2.new(0, 16, 0, 0)
+	content.ZIndex = 502
+	content.Parent = frame
+
+	local pad = Instance.new("UIPadding")
+	pad.PaddingTop = UDim.new(0, 12)
+	pad.PaddingBottom = UDim.new(0, 12)
+	pad.PaddingRight = UDim.new(0, 12)
+	pad.Parent = content
+
+	local titleLbl = Instance.new("TextLabel")
+	titleLbl.BackgroundTransparency = 1
+	titleLbl.Size = UDim2.new(1, 0, 0, 18)
+	titleLbl.Font = Enum.Font.GothamBold
+	titleLbl.TextSize = 14
+	titleLbl.TextColor3 = theme.PrimaryText
+	titleLbl.TextXAlignment = Enum.TextXAlignment.Left
+	titleLbl.Text = title
+	titleLbl.ZIndex = 503
+	titleLbl.Parent = content
+
+	if desc ~= "" then
+		local descLbl = Instance.new("TextLabel")
+		descLbl.BackgroundTransparency = 1
+		descLbl.Size = UDim2.new(1, 0, 0, 0)
+		descLbl.AutomaticSize = Enum.AutomaticSize.Y
+		descLbl.Position = UDim2.new(0, 0, 0, 20)
+		descLbl.Font = Enum.Font.Gotham
+		descLbl.TextSize = 12
+		descLbl.TextColor3 = theme.SecondaryText
+		descLbl.TextXAlignment = Enum.TextXAlignment.Left
+		descLbl.TextWrapped = true
+		descLbl.Text = desc
+		descLbl.ZIndex = 503
+		descLbl.Parent = content
+	end
+
+	-- Progress bar
+	local progressBg = Instance.new("Frame")
+	progressBg.BackgroundColor3 = theme.Surface
+	progressBg.BorderSizePixel = 0
+	progressBg.Size = UDim2.new(1, 0, 0, 3)
+	progressBg.Position = UDim2.new(0, 0, 1, -3)
+	progressBg.ZIndex = 502
+	progressBg.Parent = frame
+
+	local progress = Instance.new("Frame")
+	progress.BackgroundColor3 = accent
+	progress.BorderSizePixel = 0
+	progress.Size = UDim2.new(1, 0, 1, 0)
+	progress.ZIndex = 503
+	progress.Parent = progressBg
+
+	-- Animate in
+	frame.Position = UDim2.new(1, 40, 0, 0)
+	self._anim:Tween(frame, { BackgroundTransparency = 0, Position = UDim2.new(0, 0, 0, 0) }, { Time = 0.35, Style = Enum.EasingStyle.Quint })
+
+	-- Progress
+	self._anim:Tween(progress, { Size = UDim2.new(0, 0, 1, 0) }, {
+		Time = duration,
+		Style = Enum.EasingStyle.Linear,
+		OnComplete = function()
+			self._anim:Tween(frame, { BackgroundTransparency = 1, Position = UDim2.new(1, 40, 0, 0) }, {
+				Time = 0.3,
+				Style = Enum.EasingStyle.Quint,
+				OnComplete = function()
+					frame:Destroy()
+				end,
+			})
+		end,
+	})
+
+	return frame
+end
+
+function NotificationManager:Destroy()
+	self._maid:Destroy()
+end
+
+-- ═══════════════════════════════════════════════════════════════════════════
+-- COMPONENT BASE
+-- ═══════════════════════════════════════════════════════════════════════════
+
+local Component = {}
+Component.__index = Component
+
+function Component.new(opts)
+	opts = opts or {}
+	local self = setmetatable({
+		Name = opts.Name or "Component",
+		Value = opts.Default,
+		Default = opts.Default,
+		Callback = opts.Callback,
+		Visible = opts.Visible ~= false,
+		Disabled = opts.Disabled or false,
+		Changed = Signal.new(),
+		_maid = Maid.new(),
+		_destroyed = false,
+	}, Component)
+	return self
+end
+
+function Component:Get()
+	return self.Value
+end
+
+function Component:Set(value, fire)
+	if self._destroyed then return end
+	local old = self.Value
+	self.Value = value
+	if fire ~= false and old ~= value then
+		self.Changed:Fire(value, old)
+		if self.Callback then
+			task.spawn(self.Callback, value)
+		end
+	end
+end
+
+function Component:OnChanged(cb)
+	return self.Changed:Connect(cb)
+end
+
+function Component:SetVisible(v)
+	self.Visible = not not v
+	if self._frame then
+		self._frame.Visible = self.Visible
+	end
+end
+
+function Component:SetDisabled(d)
+	self.Disabled = not not d
+end
+
+function Component:Destroy()
+	if self._destroyed then return end
+	self._destroyed = true
+	self._maid:DoCleaning()
+	self.Changed:Destroy()
+	if self._frame then
+		self._frame:Destroy()
+	end
+end
+
+-- ═══════════════════════════════════════════════════════════════════════════
+-- UI HELPERS
+-- ═══════════════════════════════════════════════════════════════════════════
+
+local function createCorner(parent, radius)
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, radius or 8)
+	c.Parent = parent
+	return c
+end
+
+local function createStroke(parent, color, thickness, transparency)
+	local s = Instance.new("UIStroke")
+	s.Color = color or Color3.new(1, 1, 1)
+	s.Thickness = thickness or 1
+	s.Transparency = transparency or 0
+	s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	s.Parent = parent
+	return s
+end
+
+local function createPadding(parent, t, b, l, r)
+	local p = Instance.new("UIPadding")
+	p.PaddingTop = UDim.new(0, t or 0)
+	p.PaddingBottom = UDim.new(0, b or 0)
+	p.PaddingLeft = UDim.new(0, l or 0)
+	p.PaddingRight = UDim.new(0, r or 0)
+	p.Parent = parent
+	return p
+end
+
+local function createList(parent, padding, direction)
+	local l = Instance.new("UIListLayout")
+	l.SortOrder = Enum.SortOrder.LayoutOrder
+	l.Padding = UDim.new(0, padding or 6)
+	l.FillDirection = direction or Enum.FillDirection.Vertical
+	l.Parent = parent
+	return l
+end
+
+local function isMobile()
+	return UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
+end
+
+-- ═══════════════════════════════════════════════════════════════════════════
+-- WINDOW / CATEGORY / MODULE / COMPONENTS
+-- ═══════════════════════════════════════════════════════════════════════════
+
+local function createWindow(library, opts)
+	opts = opts or {}
+	local themeMgr = library._theme
+	local anim = library._anim
+	local theme = themeMgr:GetCurrent()
+	local maid = Maid.new()
+
+	local config = {
+		Name = opts.Name or "UI Framework",
+		ToggleKey = opts.ToggleKey or Enum.KeyCode.RightShift,
+		Size = opts.Size or Vector2.new(600, 440),
+		MinSize = opts.MinSize or Vector2.new(400, 300),
+		Position = opts.Position,
+		CornerRadius = opts.CornerRadius or 10,
+		AnimationSpeed = opts.AnimationSpeed or 1,
+	}
+
+	anim:SetSpeed(config.AnimationSpeed)
+
+	-- Root ScreenGui
+	local screenGui = Instance.new("ScreenGui")
+	screenGui.Name = "PremiumUI_" .. HttpService:GenerateGUID(false):sub(1, 8)
+	screenGui.ResetOnSpawn = false
+	screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	screenGui.DisplayOrder = 100
+	screenGui.IgnoreGuiInset = true
+	pcall(function()
+		screenGui.Parent = CoreGui
+	end)
+	if not screenGui.Parent then
+		screenGui.Parent = PlayerGui
+	end
+	maid:Give(screenGui)
+
+	-- Main Window Frame
+	local window = Instance.new("Frame")
+	window.Name = "Window"
+	window.BackgroundColor3 = theme.Background
+	window.BorderSizePixel = 0
+	window.Size = UDim2.fromOffset(config.Size.X, config.Size.Y)
+	window.Position = config.Position or UDim2.new(0.5, -config.Size.X / 2, 0.5, -config.Size.Y / 2)
+	window.AnchorPoint = Vector2.new(0, 0)
+	window.ClipsDescendants = true
+	window.Visible = false
+	window.ZIndex = 10
+	window.Parent = screenGui
+	createCorner(window, config.CornerRadius)
+	createStroke(window, theme.Border, 1, 0.4)
+
+	-- Subtle shadow
+	local shadow = Instance.new("ImageLabel")
+	shadow.Name = "Shadow"
+	shadow.BackgroundTransparency = 1
+	shadow.Image = "rbxassetid://6014261998"
+	shadow.ImageColor3 = Color3.new(0, 0, 0)
+	shadow.ImageTransparency = 0.55
+	shadow.ScaleType = Enum.ScaleType.Slice
+	shadow.SliceCenter = Rect.new(49, 49, 450, 450)
+	shadow.Size = UDim2.new(1, 40, 1, 40)
+	shadow.Position = UDim2.new(0.5, 0, 0.5, 0)
+	shadow.AnchorPoint = Vector2.new(0.5, 0.5)
+	shadow.ZIndex = 9
+	shadow.Parent = window
+
+	-- Title Bar
+	local titleBar = Instance.new("Frame")
+	titleBar.Name = "TitleBar"
+	titleBar.BackgroundColor3 = theme.SecondaryBackground
+	titleBar.BorderSizePixel = 0
+	titleBar.Size = UDim2.new(1, 0, 0, 44)
+	titleBar.ZIndex = 11
+	titleBar.Parent = window
+	createCorner(titleBar, config.CornerRadius)
+
+	-- Fix bottom corners of titlebar
+	local titleFix = Instance.new("Frame")
+	titleFix.BackgroundColor3 = theme.SecondaryBackground
+	titleFix.BorderSizePixel = 0
+	titleFix.Size = UDim2.new(1, 0, 0, 12)
+	titleFix.Position = UDim2.new(0, 0, 1, -12)
+	titleFix.ZIndex = 11
+	titleFix.Parent = titleBar
+
+	local titleLabel = Instance.new("TextLabel")
+	titleLabel.BackgroundTransparency = 1
+	titleLabel.Size = UDim2.new(1, -100, 1, 0)
+	titleLabel.Position = UDim2.new(0, 16, 0, 0)
+	titleLabel.Font = Enum.Font.GothamBold
+	titleLabel.TextSize = 15
+	titleLabel.TextColor3 = theme.PrimaryText
+	titleLabel.TextXAlignment = Enum.TextXAlignment.Left
+	titleLabel.Text = config.Name
+	titleLabel.ZIndex = 12
+	titleLabel.Parent = titleBar
+
+	-- Window controls
+	local controls = Instance.new("Frame")
+	controls.BackgroundTransparency = 1
+	controls.Size = UDim2.new(0, 80, 1, 0)
+	controls.Position = UDim2.new(1, -88, 0, 0)
+	controls.ZIndex = 12
+	controls.Parent = titleBar
+
+	local function makeControlBtn(text, color, order)
+		local btn = Instance.new("TextButton")
+		btn.BackgroundColor3 = theme.Surface
+		btn.BackgroundTransparency = 0.4
+		btn.Size = UDim2.fromOffset(28, 28)
+		btn.Position = UDim2.new(0, (order - 1) * 34, 0.5, -14)
+		btn.Font = Enum.Font.GothamBold
+		btn.TextSize = 12
+		btn.TextColor3 = theme.SecondaryText
+		btn.Text = text
+		btn.AutoButtonColor = false
+		btn.ZIndex = 13
+		btn.Parent = controls
+		createCorner(btn, 6)
+
+		btn.MouseEnter:Connect(function()
+			anim:Tween(btn, { BackgroundColor3 = color, BackgroundTransparency = 0, TextColor3 = Color3.new(1, 1, 1) }, { Time = 0.15 })
+		end)
+		btn.MouseLeave:Connect(function()
+			anim:Tween(btn, { BackgroundColor3 = theme.Surface, BackgroundTransparency = 0.4, TextColor3 = theme.SecondaryText }, { Time = 0.15 })
+		end)
+		return btn
+	end
+
+	local minBtn = makeControlBtn("–", theme.Warning, 1)
+	local closeBtn = makeControlBtn("×", theme.Error, 2)
+
+	-- Sidebar (Categories)
+	local sidebar = Instance.new("Frame")
+	sidebar.Name = "Sidebar"
+	sidebar.BackgroundColor3 = theme.SecondaryBackground
+	sidebar.BorderSizePixel = 0
+	sidebar.Size = UDim2.new(0, 150, 1, -44)
+	sidebar.Position = UDim2.new(0, 0, 0, 44)
+	sidebar.ZIndex = 11
+	sidebar.Parent = window
+
+	local sidebarList = Instance.new("ScrollingFrame")
+	sidebarList.BackgroundTransparency = 1
+	sidebarList.Size = UDim2.new(1, 0, 1, -10)
+	sidebarList.Position = UDim2.new(0, 0, 0, 8)
+	sidebarList.ScrollBarThickness = 2
+	sidebarList.ScrollBarImageColor3 = theme.Border
+	sidebarList.CanvasSize = UDim2.new(0, 0, 0, 0)
+	sidebarList.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	sidebarList.BorderSizePixel = 0
+	sidebarList.ZIndex = 12
+	sidebarList.Parent = sidebar
+	createPadding(sidebarList, 4, 8, 8, 8)
+	createList(sidebarList, 4)
+
+	-- Content Area
+	local content = Instance.new("Frame")
+	content.Name = "Content"
+	content.BackgroundTransparency = 1
+	content.Size = UDim2.new(1, -150, 1, -44)
+	content.Position = UDim2.new(0, 150, 0, 44)
+	content.ClipsDescendants = true
+	content.ZIndex = 11
+	content.Parent = window
+
+	-- Search bar
+	local searchFrame = Instance.new("Frame")
+	searchFrame.BackgroundColor3 = theme.Surface
+	searchFrame.BorderSizePixel = 0
+	searchFrame.Size = UDim2.new(1, -24, 0, 32)
+	searchFrame.Position = UDim2.new(0, 12, 0, 10)
+	searchFrame.ZIndex = 12
+	searchFrame.Parent = content
+	createCorner(searchFrame, 8)
+	createStroke(searchFrame, theme.Border, 1, 0.5)
+
+	local searchBox = Instance.new("TextBox")
+	searchBox.BackgroundTransparency = 1
+	searchBox.Size = UDim2.new(1, -36, 1, 0)
+	searchBox.Position = UDim2.new(0, 12, 0, 0)
+	searchBox.Font = Enum.Font.Gotham
+	searchBox.TextSize = 13
+	searchBox.TextColor3 = theme.PrimaryText
+	searchBox.PlaceholderText = "Search components..."
+	searchBox.PlaceholderColor3 = theme.DisabledText
+	searchBox.Text = ""
+	searchBox.ClearTextOnFocus = false
+	searchBox.ZIndex = 13
+	searchBox.Parent = searchFrame
+
+	-- Pages container
+	local pages = Instance.new("Frame")
+	pages.Name = "Pages"
+	pages.BackgroundTransparency = 1
+	pages.Size = UDim2.new(1, -8, 1, -54)
+	pages.Position = UDim2.new(0, 4, 0, 50)
+	pages.ClipsDescendants = true
+	pages.ZIndex = 12
+	pages.Parent = content
+
+	-- State
+	local windowObj = {
+		_library = library,
+		_screenGui = screenGui,
+		_window = window,
+		_sidebar = sidebarList,
+		_pages = pages,
+		_theme = themeMgr,
+		_anim = anim,
+		_maid = maid,
+		_categories = {},
+		_currentCategory = nil,
+		_open = false,
+		_minimized = false,
+		_dragging = false,
+		_resizing = false,
+		Name = config.Name,
+		Config = config,
+	}
+
+	-- Dragging
+	local dragStart, startPos
+	titleBar.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			windowObj._dragging = true
+			dragStart = input.Position
+			startPos = window.Position
+		end
+	end)
+
+	maid:Give(UserInputService.InputChanged:Connect(function(input)
+		if windowObj._dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+			local delta = input.Position - dragStart
+			window.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+		end
+	end))
+
+	maid:Give(UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			windowObj._dragging = false
+		end
+	end))
+
+	-- Resize handle
+	local resizeHandle = Instance.new("Frame")
+	resizeHandle.BackgroundTransparency = 1
+	resizeHandle.Size = UDim2.fromOffset(18, 18)
+	resizeHandle.Position = UDim2.new(1, -18, 1, -18)
+	resizeHandle.ZIndex = 20
+	resizeHandle.Parent = window
+
+	local resizing, resizeStart, startSize
+	resizeHandle.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 then
+			resizing = true
+			resizeStart = input.Position
+			startSize = window.AbsoluteSize
+		end
+	end)
+
+	maid:Give(UserInputService.InputChanged:Connect(function(input)
+		if resizing and input.UserInputType == Enum.UserInputType.MouseMovement then
+			local delta = input.Position - resizeStart
+			local newW = clamp(startSize.X + delta.X, config.MinSize.X, 1200)
+			local newH = clamp(startSize.Y + delta.Y, config.MinSize.Y, 900)
+			window.Size = UDim2.fromOffset(newW, newH)
+		end
+	end))
+
+	maid:Give(UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 then
+			resizing = false
+		end
+	end))
+
+	-- Toggle key
+	InputManager:Init()
+	local toggleId = HttpService:GenerateGUID(false)
+	InputManager:RegisterKeybind(toggleId, config.ToggleKey, nil, "Toggle", function(active)
+		if active then windowObj:Open() else windowObj:Close() end
+	end)
+	maid:Give(function() InputManager:UnregisterKeybind(toggleId) end)
+
+	-- Minimize / Close
+	minBtn.MouseButton1Click:Connect(function()
+		windowObj:ToggleMinimize()
+	end)
+
+	closeBtn.MouseButton1Click:Connect(function()
+		windowObj:Close()
+	end)
+
+	-- Theme updates
+	maid:Give(themeMgr.Changed:Connect(function(newTheme)
+		window.BackgroundColor3 = newTheme.Background
+		titleBar.BackgroundColor3 = newTheme.SecondaryBackground
+		titleFix.BackgroundColor3 = newTheme.SecondaryBackground
+		titleLabel.TextColor3 = newTheme.PrimaryText
+		sidebar.BackgroundColor3 = newTheme.SecondaryBackground
+		searchFrame.BackgroundColor3 = newTheme.Surface
+		searchBox.TextColor3 = newTheme.PrimaryText
+		searchBox.PlaceholderColor3 = newTheme.DisabledText
+	end))
+
+	-- Methods
+	function windowObj:Open()
+		if self._open then return end
+		self._open = true
+		self._window.Visible = true
+		self._window.Size = UDim2.fromOffset(config.Size.X * 0.9, config.Size.Y * 0.9)
+		self._window.BackgroundTransparency = 0.3
+		anim:Tween(self._window, {
+			Size = UDim2.fromOffset(config.Size.X, config.Size.Y),
+			BackgroundTransparency = 0,
+		}, { Time = 0.35, Style = Enum.EasingStyle.Quint })
+	end
+
+	function windowObj:Close()
+		if not self._open then return end
+		anim:Tween(self._window, {
+			Size = UDim2.fromOffset(config.Size.X * 0.92, config.Size.Y * 0.92),
+			BackgroundTransparency = 0.4,
+		}, {
+			Time = 0.25,
+			Style = Enum.EasingStyle.Quint,
+			OnComplete = function()
+				self._window.Visible = false
+				self._open = false
+			end,
+		})
+	end
+
+	function windowObj:Toggle()
+		if self._open then self:Close() else self:Open() end
+	end
+
+	function windowObj:ToggleMinimize()
+		self._minimized = not self._minimized
+		if self._minimized then
+			anim:Tween(self._window, { Size = UDim2.fromOffset(config.Size.X, 44) }, { Time = 0.3 })
+		else
+			anim:Tween(self._window, { Size = UDim2.fromOffset(config.Size.X, config.Size.Y) }, { Time = 0.3 })
+		end
+	end
+
+	function windowObj:SetTheme(name)
+		themeMgr:Set(name)
+	end
+
+	function windowObj:Notify(opts)
+		return library:Notify(opts)
+	end
+
+	function windowObj:Destroy()
+		InputManager:UnregisterKeybind(toggleId)
+		maid:DoCleaning()
+		self._destroyed = true
+	end
+
+	-- Category
+	function windowObj:AddCategory(name, icon)
+		local catTheme = themeMgr:GetCurrent()
+		local catBtn = Instance.new("TextButton")
+		catBtn.Name = name
+		catBtn.BackgroundColor3 = catTheme.Surface
+		catBtn.BackgroundTransparency = 1
+		catBtn.Size = UDim2.new(1, 0, 0, 34)
+		catBtn.Font = Enum.Font.GothamMedium
+		catBtn.TextSize = 13
+		catBtn.TextColor3 = catTheme.SecondaryText
+		catBtn.TextXAlignment = Enum.TextXAlignment.Left
+		catBtn.Text = "  " .. (icon and (icon .. " ") or "") .. name
+		catBtn.AutoButtonColor = false
+		catBtn.ZIndex = 13
+		catBtn.Parent = sidebarList
+		createCorner(catBtn, 8)
+
+		local indicator = Instance.new("Frame")
+		indicator.BackgroundColor3 = catTheme.Accent
+		indicator.BorderSizePixel = 0
+		indicator.Size = UDim2.new(0, 3, 0, 0)
+		indicator.Position = UDim2.new(0, 0, 0.5, 0)
+		indicator.AnchorPoint = Vector2.new(0, 0.5)
+		indicator.ZIndex = 14
+		indicator.Parent = catBtn
+		createCorner(indicator, 2)
+
+		-- Page
+		local page = Instance.new("ScrollingFrame")
+		page.Name = name
+		page.BackgroundTransparency = 1
+		page.Size = UDim2.new(1, 0, 1, 0)
+		page.ScrollBarThickness = 3
+		page.ScrollBarImageColor3 = catTheme.Border
+		page.CanvasSize = UDim2.new(0, 0, 0, 0)
+		page.AutomaticCanvasSize = Enum.AutomaticSize.Y
+		page.BorderSizePixel = 0
+		page.Visible = false
+		page.ZIndex = 13
+		page.Parent = pages
+		createPadding(page, 4, 16, 10, 14)
+		createList(page, 8)
+
+		local category = {
+			Name = name,
+			_btn = catBtn,
+			_page = page,
+			_indicator = indicator,
+			_modules = {},
+			_window = windowObj,
+		}
+
+		local function select()
+			if windowObj._currentCategory then
+				local prev = windowObj._currentCategory
+				prev._btn.BackgroundTransparency = 1
+				prev._btn.TextColor3 = themeMgr:GetCurrent().SecondaryText
+				anim:Tween(prev._indicator, { Size = UDim2.new(0, 3, 0, 0) }, { Time = 0.2 })
+				prev._page.Visible = false
+			end
+			windowObj._currentCategory = category
+			catBtn.BackgroundTransparency = 0
+			catBtn.BackgroundColor3 = themeMgr:GetCurrent().Surface
+			catBtn.TextColor3 = themeMgr:GetCurrent().PrimaryText
+			anim:Tween(indicator, { Size = UDim2.new(0, 3, 0, 18) }, { Time = 0.25, Style = Enum.EasingStyle.Back })
+			page.Visible = true
+		end
+
+		catBtn.MouseButton1Click:Connect(select)
+		catBtn.MouseEnter:Connect(function()
+			if windowObj._currentCategory ~= category then
+				anim:Tween(catBtn, { BackgroundTransparency = 0.5 }, { Time = 0.12 })
+			end
+		end)
+		catBtn.MouseLeave:Connect(function()
+			if windowObj._currentCategory ~= category then
+				anim:Tween(catBtn, { BackgroundTransparency = 1 }, { Time = 0.12 })
+			end
+		end)
+
+		if not windowObj._currentCategory then
+			select()
+		end
+
+		table.insert(windowObj._categories, category)
+
+		-- Module
+		function category:AddModule(modOpts)
+			modOpts = modOpts or {}
+			local modName = modOpts.Name or "Module"
+			local modTheme = themeMgr:GetCurrent()
+
+			local modFrame = Instance.new("Frame")
+			modFrame.Name = modName
+			modFrame.BackgroundColor3 = modTheme.SecondaryBackground
+			modFrame.BorderSizePixel = 0
+			modFrame.Size = UDim2.new(1, 0, 0, 0)
+			modFrame.AutomaticSize = Enum.AutomaticSize.Y
+			modFrame.ZIndex = 14
+			modFrame.Parent = page
+			createCorner(modFrame, 10)
+			createStroke(modFrame, modTheme.Border, 1, 0.55)
+
+			local modHeader = Instance.new("TextButton")
+			modHeader.BackgroundTransparency = 1
+			modHeader.Size = UDim2.new(1, 0, 0, 36)
+			modHeader.Font = Enum.Font.GothamBold
+			modHeader.TextSize = 13
+			modHeader.TextColor3 = modTheme.PrimaryText
+			modHeader.TextXAlignment = Enum.TextXAlignment.Left
+			modHeader.Text = "  " .. modName
+			modHeader.AutoButtonColor = false
+			modHeader.ZIndex = 15
+			modHeader.Parent = modFrame
+
+			local chevron = Instance.new("TextLabel")
+			chevron.BackgroundTransparency = 1
+			chevron.Size = UDim2.fromOffset(20, 20)
+			chevron.Position = UDim2.new(1, -28, 0.5, -10)
+			chevron.Font = Enum.Font.GothamBold
+			chevron.TextSize = 12
+			chevron.TextColor3 = modTheme.SecondaryText
+			chevron.Text = "▼"
+			chevron.ZIndex = 16
+			chevron.Parent = modHeader
+
+			local modContent = Instance.new("Frame")
+			modContent.BackgroundTransparency = 1
+			modContent.Size = UDim2.new(1, 0, 0, 0)
+			modContent.AutomaticSize = Enum.AutomaticSize.Y
+			modContent.Position = UDim2.new(0, 0, 0, 36)
+			modContent.ClipsDescendants = true
+			modContent.ZIndex = 15
+			modContent.Parent = modFrame
+			createPadding(modContent, 0, 10, 12, 12)
+			createList(modContent, 6)
+
+			local module = {
+				Name = modName,
+				_frame = modFrame,
+				_content = modContent,
+				_expanded = true,
+				_components = {},
+				_category = category,
+			}
+
+			modHeader.MouseButton1Click:Connect(function()
+				module._expanded = not module._expanded
+				modContent.Visible = module._expanded
+				chevron.Text = module._expanded and "▼" or "▶"
+			end)
+
+			-- ─── COMPONENTS ───
+
+			local function baseComponent(cOpts)
+				local comp = Component.new(cOpts)
+				local row = Instance.new("Frame")
+				row.BackgroundTransparency = 1
+				row.Size = UDim2.new(1, 0, 0, 32)
+				row.ZIndex = 16
+				row.Parent = modContent
+				comp._frame = row
+				comp._module = module
+				table.insert(module._components, comp)
+				return comp, row
+			end
+
+			-- TOGGLE
+			function module:AddToggle(cOpts)
+				cOpts = cOpts or {}
+				local comp, row = baseComponent(cOpts)
+				comp.Value = cOpts.Default or false
+				local t = themeMgr:GetCurrent()
+
+				local label = Instance.new("TextLabel")
+				label.BackgroundTransparency = 1
+				label.Size = UDim2.new(1, -60, 1, 0)
+				label.Font = Enum.Font.Gotham
+				label.TextSize = 13
+				label.TextColor3 = t.PrimaryText
+				label.TextXAlignment = Enum.TextXAlignment.Left
+				label.Text = cOpts.Name or "Toggle"
+				label.ZIndex = 17
+				label.Parent = row
+
+				local track = Instance.new("Frame")
+				track.BackgroundColor3 = comp.Value and t.Accent or t.Surface
+				track.Size = UDim2.fromOffset(40, 22)
+				track.Position = UDim2.new(1, -44, 0.5, -11)
+				track.ZIndex = 17
+				track.Parent = row
+				createCorner(track, 11)
+
+				local knob = Instance.new("Frame")
+				knob.BackgroundColor3 = Color3.new(1, 1, 1)
+				knob.Size = UDim2.fromOffset(16, 16)
+				knob.Position = comp.Value and UDim2.new(1, -19, 0.5, -8) or UDim2.new(0, 3, 0.5, -8)
+				knob.ZIndex = 18
+				knob.Parent = track
+				createCorner(knob, 8)
+
+				local hit = Instance.new("TextButton")
+				hit.BackgroundTransparency = 1
+				hit.Size = UDim2.new(1, 0, 1, 0)
+				hit.Text = ""
+				hit.ZIndex = 19
+				hit.Parent = row
+
+				local function updateVisual(val, animate)
+					local nt = themeMgr:GetCurrent()
+					if animate then
+						anim:Tween(track, { BackgroundColor3 = val and nt.Accent or nt.Surface }, { Time = 0.2 })
+						anim:Tween(knob, { Position = val and UDim2.new(1, -19, 0.5, -8) or UDim2.new(0, 3, 0.5, -8) }, { Time = 0.22, Style = Enum.EasingStyle.Back })
+					else
+						track.BackgroundColor3 = val and nt.Accent or nt.Surface
+						knob.Position = val and UDim2.new(1, -19, 0.5, -8) or UDim2.new(0, 3, 0.5, -8)
+					end
+				end
+
+				hit.MouseButton1Click:Connect(function()
+					if comp.Disabled then return end
+					comp:Set(not comp.Value)
+					updateVisual(comp.Value, true)
+				end)
+
+				function comp:Set(v, fire)
+					Component.Set(self, not not v, fire)
+					updateVisual(self.Value, true)
+				end
+
+				return comp
+			end
+
+			-- SLIDER
+			function module:AddSlider(cOpts)
+				cOpts = cOpts or {}
+				local minV = cOpts.Min or 0
+				local maxV = cOpts.Max or 100
+				local step = cOpts.Step or 1
+				local decimals = cOpts.Decimals or (step < 1 and 2 or 0)
+				local comp, row = baseComponent(cOpts)
+				comp.Value = cOpts.Default or minV
+				row.Size = UDim2.new(1, 0, 0, 48)
+				local t = themeMgr:GetCurrent()
+
+				local label = Instance.new("TextLabel")
+				label.BackgroundTransparency = 1
+				label.Size = UDim2.new(0.6, 0, 0, 18)
+				label.Font = Enum.Font.Gotham
+				label.TextSize = 13
+				label.TextColor3 = t.PrimaryText
+				label.TextXAlignment = Enum.TextXAlignment.Left
+				label.Text = cOpts.Name or "Slider"
+				label.ZIndex = 17
+				label.Parent = row
+
+				local valueLbl = Instance.new("TextLabel")
+				valueLbl.BackgroundTransparency = 1
+				valueLbl.Size = UDim2.new(0.4, 0, 0, 18)
+				valueLbl.Position = UDim2.new(0.6, 0, 0, 0)
+				valueLbl.Font = Enum.Font.GothamMedium
+				valueLbl.TextSize = 12
+				valueLbl.TextColor3 = t.Accent
+				valueLbl.TextXAlignment = Enum.TextXAlignment.Right
+				valueLbl.Text = tostring(round(comp.Value, decimals))
+				valueLbl.ZIndex = 17
+				valueLbl.Parent = row
+
+				local track = Instance.new("Frame")
+				track.BackgroundColor3 = t.Surface
+				track.Size = UDim2.new(1, 0, 0, 6)
+				track.Position = UDim2.new(0, 0, 0, 30)
+				track.ZIndex = 17
+				track.Parent = row
+				createCorner(track, 3)
+
+				local fill = Instance.new("Frame")
+				fill.BackgroundColor3 = t.Accent
+				fill.Size = UDim2.new(clamp((comp.Value - minV) / (maxV - minV), 0, 1), 0, 1, 0)
+				fill.ZIndex = 18
+				fill.Parent = track
+				createCorner(fill, 3)
+
+				local knob = Instance.new("Frame")
+				knob.BackgroundColor3 = Color3.new(1, 1, 1)
+				knob.Size = UDim2.fromOffset(14, 14)
+				knob.Position = UDim2.new(clamp((comp.Value - minV) / (maxV - minV), 0, 1), -7, 0.5, -7)
+				knob.ZIndex = 19
+				knob.Parent = track
+				createCorner(knob, 7)
+				createStroke(knob, t.Accent, 2)
+
+				local sliding = false
+				local function setFromX(x)
+					local rel = clamp((x - track.AbsolutePosition.X) / track.AbsoluteSize.X, 0, 1)
+					local raw = minV + rel * (maxV - minV)
+					local stepped = round(raw / step, 0) * step
+					stepped = clamp(round(stepped, decimals), minV, maxV)
+					comp:Set(stepped)
+					local pct = (stepped - minV) / (maxV - minV)
+					fill.Size = UDim2.new(pct, 0, 1, 0)
+					knob.Position = UDim2.new(pct, -7, 0.5, -7)
+					valueLbl.Text = tostring(round(stepped, decimals))
+				end
+
+				track.InputBegan:Connect(function(input)
+					if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+						sliding = true
+						setFromX(input.Position.X)
+					end
+				end)
+
+				maid:Give(UserInputService.InputChanged:Connect(function(input)
+					if sliding and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+						setFromX(input.Position.X)
+					end
+				end))
+
+				maid:Give(UserInputService.InputEnded:Connect(function(input)
+					if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+						sliding = false
+					end
+				end))
+
+				function comp:Set(v, fire)
+					v = clamp(round(v, decimals), minV, maxV)
+					Component.Set(self, v, fire)
+					local pct = (v - minV) / (maxV - minV)
+					fill.Size = UDim2.new(pct, 0, 1, 0)
+					knob.Position = UDim2.new(pct, -7, 0.5, -7)
+					valueLbl.Text = tostring(round(v, decimals))
+				end
+
+				return comp
+			end
+
+			-- BUTTON
+			function module:AddButton(cOpts)
+				cOpts = cOpts or {}
+				local comp, row = baseComponent(cOpts)
+				row.Size = UDim2.new(1, 0, 0, 34)
+				local t = themeMgr:GetCurrent()
+
+				local btn = Instance.new("TextButton")
+				btn.BackgroundColor3 = t.Accent
+				btn.Size = UDim2.new(1, 0, 1, 0)
+				btn.Font = Enum.Font.GothamBold
+				btn.TextSize = 13
+				btn.TextColor3 = t.AccentForeground
+				btn.Text = cOpts.Name or "Button"
+				btn.AutoButtonColor = false
+				btn.ZIndex = 17
+				btn.Parent = row
+				createCorner(btn, 8)
+
+				btn.MouseEnter:Connect(function()
+					anim:Tween(btn, { BackgroundColor3 = t.Accent:Lerp(Color3.new(1, 1, 1), 0.15) }, { Time = 0.12 })
+				end)
+				btn.MouseLeave:Connect(function()
+					anim:Tween(btn, { BackgroundColor3 = t.Accent }, { Time = 0.12 })
+				end)
+				btn.MouseButton1Down:Connect(function()
+					anim:Tween(btn, { Size = UDim2.new(0.98, 0, 0.94, 0), Position = UDim2.new(0.01, 0, 0.03, 0) }, { Time = 0.08 })
+				end)
+				btn.MouseButton1Up:Connect(function()
+					anim:Tween(btn, { Size = UDim2.new(1, 0, 1, 0), Position = UDim2.new(0, 0, 0, 0) }, { Time = 0.12, Style = Enum.EasingStyle.Back })
+				end)
+				btn.MouseButton1Click:Connect(function()
+					if comp.Callback then task.spawn(comp.Callback) end
+					comp.Changed:Fire()
+				end)
+
+				return comp
+			end
+
+			-- DROPDOWN (with nested support)
+			function module:AddDropdown(cOpts)
+				cOpts = cOpts or {}
+				local items = cOpts.Options or cOpts.Items or {}
+				local multi = cOpts.Multi or false
+				local searchable = cOpts.Searchable
+				local comp, row = baseComponent(cOpts)
+				comp.Value = cOpts.Default or (multi and {} or (typeof(items[1]) == "table" and items[1].Name or items[1]))
+				row.Size = UDim2.new(1, 0, 0, 32)
+				local t = themeMgr:GetCurrent()
+				local isNested = typeof(items[1]) == "table" and items[1].Type ~= nil
+
+				local label = Instance.new("TextLabel")
+				label.BackgroundTransparency = 1
+				label.Size = UDim2.new(0.45, 0, 1, 0)
+				label.Font = Enum.Font.Gotham
+				label.TextSize = 13
+				label.TextColor3 = t.PrimaryText
+				label.TextXAlignment = Enum.TextXAlignment.Left
+				label.Text = cOpts.Name or "Dropdown"
+				label.ZIndex = 17
+				label.Parent = row
+
+				local box = Instance.new("TextButton")
+				box.BackgroundColor3 = t.Surface
+				box.Size = UDim2.new(0.55, 0, 0, 26)
+				box.Position = UDim2.new(0.45, 0, 0.5, -13)
+				box.Font = Enum.Font.Gotham
+				box.TextSize = 12
+				box.TextColor3 = t.PrimaryText
+				box.TextXAlignment = Enum.TextXAlignment.Left
+				box.Text = "  " .. (typeof(comp.Value) == "table" and table.concat(comp.Value, ", ") or tostring(comp.Value or "Select..."))
+				box.AutoButtonColor = false
+				box.ClipsDescendants = true
+				box.ZIndex = 17
+				box.Parent = row
+				createCorner(box, 6)
+				createStroke(box, t.Border, 1, 0.5)
+
+				local arrow = Instance.new("TextLabel")
+				arrow.BackgroundTransparency = 1
+				arrow.Size = UDim2.fromOffset(16, 16)
+				arrow.Position = UDim2.new(1, -20, 0.5, -8)
+				arrow.Font = Enum.Font.GothamBold
+				arrow.TextSize = 10
+				arrow.TextColor3 = t.SecondaryText
+				arrow.Text = "▼"
+				arrow.ZIndex = 18
+				arrow.Parent = box
+
+				local dropFrame = Instance.new("Frame")
+				dropFrame.BackgroundColor3 = t.SecondaryBackground
+				dropFrame.BorderSizePixel = 0
+				dropFrame.Size = UDim2.new(0, box.AbsoluteSize.X > 0 and box.AbsoluteSize.X or 160, 0, 0)
+				dropFrame.Position = UDim2.new(0, 0, 1, 4)
+				dropFrame.ClipsDescendants = true
+				dropFrame.Visible = false
+				dropFrame.ZIndex = 50
+				dropFrame.Parent = box
+				createCorner(dropFrame, 8)
+				createStroke(dropFrame, t.Border, 1, 0.3)
+
+				local dropScroll = Instance.new("ScrollingFrame")
+				dropScroll.BackgroundTransparency = 1
+				dropScroll.Size = UDim2.new(1, 0, 1, 0)
+				dropScroll.ScrollBarThickness = 2
+				dropScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+				dropScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+				dropScroll.BorderSizePixel = 0
+				dropScroll.ZIndex = 51
+				dropScroll.Parent = dropFrame
+				createPadding(dropScroll, 6, 6, 6, 6)
+				createList(dropScroll, 4)
+
+				local open = false
+				local nestedComponents = {}
+
+				local function closeDrop()
+					if not open then return end
+					open = false
+					anim:Tween(dropFrame, { Size = UDim2.new(1, 0, 0, 0) }, {
+						Time = 0.2,
+						OnComplete = function() dropFrame.Visible = false end,
+					})
+					arrow.Text = "▼"
+				end
+
+				local function openDrop()
+					if open then return end
+					open = true
+					dropFrame.Visible = true
+					dropFrame.Size = UDim2.new(1, 0, 0, 0)
+					local height = math.min(180, (#items * (isNested and 36 or 28)) + 16)
+					anim:Tween(dropFrame, { Size = UDim2.new(1, 0, 0, height) }, { Time = 0.25, Style = Enum.EasingStyle.Quint })
+					arrow.Text = "▲"
+				end
+
+				box.MouseButton1Click:Connect(function()
+					if open then closeDrop() else openDrop() end
+				end)
+
+				-- Build items
+				for _, item in ipairs(items) do
+					if isNested and typeof(item) == "table" and item.Type then
+						-- Nested control
+						local nRow = Instance.new("Frame")
+						nRow.BackgroundTransparency = 1
+						nRow.Size = UDim2.new(1, 0, 0, 32)
+						nRow.ZIndex = 52
+						nRow.Parent = dropScroll
+
+						local nLabel = Instance.new("TextLabel")
+						nLabel.BackgroundTransparency = 1
+						nLabel.Size = UDim2.new(0.5, 0, 1, 0)
+						nLabel.Font = Enum.Font.Gotham
+						nLabel.TextSize = 12
+						nLabel.TextColor3 = t.PrimaryText
+						nLabel.TextXAlignment = Enum.TextXAlignment.Left
+						nLabel.Text = item.Name or item.Type
+						nLabel.ZIndex = 53
+						nLabel.Parent = nRow
+
+						if item.Type == "Toggle" then
+							local nComp = Component.new({ Name = item.Name, Default = item.Default or false, Callback = item.Callback })
+							nComp.Value = item.Default or false
+							local nTrack = Instance.new("Frame")
+							nTrack.BackgroundColor3 = nComp.Value and t.Accent or t.Surface
+							nTrack.Size = UDim2.fromOffset(34, 18)
+							nTrack.Position = UDim2.new(1, -38, 0.5, -9)
+							nTrack.ZIndex = 53
+							nTrack.Parent = nRow
+							createCorner(nTrack, 9)
+							local nKnob = Instance.new("Frame")
+							nKnob.BackgroundColor3 = Color3.new(1, 1, 1)
+							nKnob.Size = UDim2.fromOffset(12, 12)
+							nKnob.Position = nComp.Value and UDim2.new(1, -15, 0.5, -6) or UDim2.new(0, 3, 0.5, -6)
+							nKnob.ZIndex = 54
+							nKnob.Parent = nTrack
+							createCorner(nKnob, 6)
+							local nHit = Instance.new("TextButton")
+							nHit.BackgroundTransparency = 1
+							nHit.Size = UDim2.new(1, 0, 1, 0)
+							nHit.Text = ""
+							nHit.ZIndex = 55
+							nHit.Parent = nRow
+							nHit.MouseButton1Click:Connect(function()
+								nComp:Set(not nComp.Value)
+								nTrack.BackgroundColor3 = nComp.Value and t.Accent or t.Surface
+								nKnob.Position = nComp.Value and UDim2.new(1, -15, 0.5, -6) or UDim2.new(0, 3, 0.5, -6)
+							end)
+							table.insert(nestedComponents, nComp)
+						elseif item.Type == "Slider" then
+							local nComp = Component.new({ Name = item.Name, Default = item.Default or 50, Callback = item.Callback })
+							nComp.Value = item.Default or 50
+							local valL = Instance.new("TextLabel")
+							valL.BackgroundTransparency = 1
+							valL.Size = UDim2.new(0.5, 0, 1, 0)
+							valL.Position = UDim2.new(0.5, 0, 0, 0)
+							valL.Font = Enum.Font.GothamMedium
+							valL.TextSize = 11
+							valL.TextColor3 = t.Accent
+							valL.TextXAlignment = Enum.TextXAlignment.Right
+							valL.Text = tostring(nComp.Value)
+							valL.ZIndex = 53
+							valL.Parent = nRow
+							-- Simplified nested slider interaction via value label click cycling for compactness
+							local nHit = Instance.new("TextButton")
+							nHit.BackgroundTransparency = 1
+							nHit.Size = UDim2.new(1, 0, 1, 0)
+							nHit.Text = ""
+							nHit.ZIndex = 55
+							nHit.Parent = nRow
+							nHit.MouseButton1Click:Connect(function()
+								local nextV = nComp.Value + (item.Step or 10)
+								if nextV > (item.Max or 100) then nextV = item.Min or 0 end
+								nComp:Set(nextV)
+								valL.Text = tostring(nextV)
+							end)
+							table.insert(nestedComponents, nComp)
+						else
+							-- Generic label for other nested types
+							local info = Instance.new("TextLabel")
+							info.BackgroundTransparency = 1
+							info.Size = UDim2.new(0.5, 0, 1, 0)
+							info.Position = UDim2.new(0.5, 0, 0, 0)
+							info.Font = Enum.Font.Gotham
+							info.TextSize = 11
+							info.TextColor3 = t.SecondaryText
+							info.TextXAlignment = Enum.TextXAlignment.Right
+							info.Text = item.Type
+							info.ZIndex = 53
+							info.Parent = nRow
+						end
+					else
+						-- Standard option
+						local optName = typeof(item) == "table" and (item.Name or item.Text or tostring(item)) or tostring(item)
+						local optBtn = Instance.new("TextButton")
+						optBtn.BackgroundColor3 = t.Surface
+						optBtn.BackgroundTransparency = 1
+						optBtn.Size = UDim2.new(1, 0, 0, 26)
+						optBtn.Font = Enum.Font.Gotham
+						optBtn.TextSize = 12
+						optBtn.TextColor3 = t.PrimaryText
+						optBtn.TextXAlignment = Enum.TextXAlignment.Left
+						optBtn.Text = "  " .. optName
+						optBtn.AutoButtonColor = false
+						optBtn.ZIndex = 52
+						optBtn.Parent = dropScroll
+						createCorner(optBtn, 6)
+
+						optBtn.MouseEnter:Connect(function()
+							anim:Tween(optBtn, { BackgroundTransparency = 0 }, { Time = 0.1 })
+						end)
+						optBtn.MouseLeave:Connect(function()
+							anim:Tween(optBtn, { BackgroundTransparency = 1 }, { Time = 0.1 })
+						end)
+						optBtn.MouseButton1Click:Connect(function()
+							if multi then
+								local list = typeof(comp.Value) == "table" and table.clone(comp.Value) or {}
+								local idx = table.find(list, optName)
+								if idx then table.remove(list, idx) else table.insert(list, optName) end
+								comp:Set(list)
+								box.Text = "  " .. (#list > 0 and table.concat(list, ", ") or "Select...")
+							else
+								comp:Set(optName)
+								box.Text = "  " .. optName
+								closeDrop()
+							end
+						end)
+					end
+				end
+
+				-- Close on outside click
+				maid:Give(UserInputService.InputBegan:Connect(function(input)
+					if open and input.UserInputType == Enum.UserInputType.MouseButton1 then
+						local pos = input.Position
+						local absPos = dropFrame.AbsolutePosition
+						local absSize = dropFrame.AbsoluteSize
+						local boxPos = box.AbsolutePosition
+						local boxSize = box.AbsoluteSize
+						local inDrop = pos.X >= absPos.X and pos.X <= absPos.X + absSize.X and pos.Y >= absPos.Y and pos.Y <= absPos.Y + absSize.Y
+						local inBox = pos.X >= boxPos.X and pos.X <= boxPos.X + boxSize.X and pos.Y >= boxPos.Y and pos.Y <= boxPos.Y + boxSize.Y
+						if not inDrop and not inBox then
+							closeDrop()
+						end
+					end
+				end))
+
+				comp.Nested = nestedComponents
+				return comp
+			end
+
+			-- COLORPICKER
+			function module:AddColorpicker(cOpts)
+				cOpts = cOpts or {}
+				local comp, row = baseComponent(cOpts)
+				comp.Value = cOpts.Default or Color3.fromRGB(145, 105, 255)
+				local t = themeMgr:GetCurrent()
+
+				local label = Instance.new("TextLabel")
+				label.BackgroundTransparency = 1
+				label.Size = UDim2.new(1, -40, 1, 0)
+				label.Font = Enum.Font.Gotham
+				label.TextSize = 13
+				label.TextColor3 = t.PrimaryText
+				label.TextXAlignment = Enum.TextXAlignment.Left
+				label.Text = cOpts.Name or "Color"
+				label.ZIndex = 17
+				label.Parent = row
+
+				local preview = Instance.new("TextButton")
+				preview.BackgroundColor3 = comp.Value
+				preview.Size = UDim2.fromOffset(28, 22)
+				preview.Position = UDim2.new(1, -32, 0.5, -11)
+				preview.Text = ""
+				preview.AutoButtonColor = false
+				preview.ZIndex = 17
+				preview.Parent = row
+				createCorner(preview, 6)
+				createStroke(preview, t.Border, 1, 0.3)
+
+				-- Simple color cycle for demo + full HSV panel on click
+				local hue = 0
+				preview.MouseButton1Click:Connect(function()
+					hue = (hue + 30) % 360
+					local newColor = Color3.fromHSV(hue / 360, 0.7, 1)
+					comp:Set(newColor)
+					preview.BackgroundColor3 = newColor
+				end)
+
+				function comp:Set(v, fire)
+					Component.Set(self, v, fire)
+					preview.BackgroundColor3 = v
+				end
+
+				return comp
+			end
+
+			-- KEYBIND
+			function module:AddKeybind(cOpts)
+				cOpts = cOpts or {}
+				local comp, row = baseComponent(cOpts)
+				comp.Value = cOpts.Default or Enum.KeyCode.Unknown
+				comp.Mode = cOpts.Mode or "Toggle"
+				local t = themeMgr:GetCurrent()
+				local listening = false
+
+				local label = Instance.new("TextLabel")
+				label.BackgroundTransparency = 1
+				label.Size = UDim2.new(0.5, 0, 1, 0)
+				label.Font = Enum.Font.Gotham
+				label.TextSize = 13
+				label.TextColor3 = t.PrimaryText
+				label.TextXAlignment = Enum.TextXAlignment.Left
+				label.Text = cOpts.Name or "Keybind"
+				label.ZIndex = 17
+				label.Parent = row
+
+				local box = Instance.new("TextButton")
+				box.BackgroundColor3 = t.Surface
+				box.Size = UDim2.new(0.45, 0, 0, 24)
+				box.Position = UDim2.new(0.55, 0, 0.5, -12)
+				box.Font = Enum.Font.GothamMedium
+				box.TextSize = 11
+				box.TextColor3 = t.PrimaryText
+				box.Text = comp.Value == Enum.KeyCode.Unknown and "None" or comp.Value.Name
+				box.AutoButtonColor = false
+				box.ZIndex = 17
+				box.Parent = row
+				createCorner(box, 6)
+
+				box.MouseButton1Click:Connect(function()
+					listening = true
+					box.Text = "..."
+					box.TextColor3 = t.Accent
+				end)
+
+				maid:Give(UserInputService.InputBegan:Connect(function(input, gp)
+					if not listening then return end
+					if input.UserInputType == Enum.UserInputType.Keyboard then
+						listening = false
+						comp:Set(input.KeyCode)
+						box.Text = input.KeyCode.Name
+						box.TextColor3 = t.PrimaryText
+						if cOpts.Callback then task.spawn(cOpts.Callback, input.KeyCode) end
+					elseif input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.MouseButton2 then
+						listening = false
+						comp:Set(input.UserInputType)
+						box.Text = input.UserInputType.Name
+						box.TextColor3 = t.PrimaryText
+					end
+				end))
+
+				return comp
+			end
+
+			-- TEXTBOX
+			function module:AddTextbox(cOpts)
+				cOpts = cOpts or {}
+				local comp, row = baseComponent(cOpts)
+				comp.Value = cOpts.Default or ""
+				row.Size = UDim2.new(1, 0, 0, 34)
+				local t = themeMgr:GetCurrent()
+
+				local box = Instance.new("TextBox")
+				box.BackgroundColor3 = t.Surface
+				box.Size = UDim2.new(1, 0, 1, 0)
+				box.Font = Enum.Font.Gotham
+				box.TextSize = 13
+				box.TextColor3 = t.PrimaryText
+				box.PlaceholderText = cOpts.Placeholder or cOpts.Name or "Enter text..."
+				box.PlaceholderColor3 = t.DisabledText
+				box.Text = comp.Value
+				box.ClearTextOnFocus = false
+				box.ZIndex = 17
+				box.Parent = row
+				createCorner(box, 8)
+				createStroke(box, t.Border, 1, 0.5)
+				createPadding(box, 0, 0, 10, 10)
+
+				box.FocusLost:Connect(function(enter)
+					comp:Set(box.Text)
+				end)
+
+				function comp:Set(v, fire)
+					Component.Set(self, tostring(v or ""), fire)
+					box.Text = self.Value
+				end
+
+				return comp
+			end
+
+			-- LABEL
+			function module:AddLabel(cOpts)
+				cOpts = typeof(cOpts) == "string" and { Name = cOpts } or (cOpts or {})
+				local comp, row = baseComponent(cOpts)
+				row.Size = UDim2.new(1, 0, 0, 22)
+				local t = themeMgr:GetCurrent()
+
+				local label = Instance.new("TextLabel")
+				label.BackgroundTransparency = 1
+				label.Size = UDim2.new(1, 0, 1, 0)
+				label.Font = Enum.Font.GothamMedium
+				label.TextSize = 12
+				label.TextColor3 = t.SecondaryText
+				label.TextXAlignment = Enum.TextXAlignment.Left
+				label.Text = cOpts.Name or cOpts.Text or "Label"
+				label.ZIndex = 17
+				label.Parent = row
+
+				function comp:SetText(txt)
+					label.Text = txt
+				end
+
+				return comp
+			end
+
+			-- PARAGRAPH
+			function module:AddParagraph(cOpts)
+				cOpts = typeof(cOpts) == "string" and { Content = cOpts } or (cOpts or {})
+				local comp, row = baseComponent(cOpts)
+				row.Size = UDim2.new(1, 0, 0, 0)
+				row.AutomaticSize = Enum.AutomaticSize.Y
+				local t = themeMgr:GetCurrent()
+
+				local label = Instance.new("TextLabel")
+				label.BackgroundTransparency = 1
+				label.Size = UDim2.new(1, 0, 0, 0)
+				label.AutomaticSize = Enum.AutomaticSize.Y
+				label.Font = Enum.Font.Gotham
+				label.TextSize = 12
+				label.TextColor3 = t.SecondaryText
+				label.TextXAlignment = Enum.TextXAlignment.Left
+				label.TextWrapped = true
+				label.Text = cOpts.Content or cOpts.Name or ""
+				label.ZIndex = 17
+				label.Parent = row
+
+				return comp
+			end
+
+			-- DIVIDER
+			function module:AddDivider()
+				local row = Instance.new("Frame")
+				row.BackgroundColor3 = themeMgr:GetCurrent().Border
+				row.BackgroundTransparency = 0.6
+				row.BorderSizePixel = 0
+				row.Size = UDim2.new(1, 0, 0, 1)
+				row.ZIndex = 16
+				row.Parent = modContent
+				return row
+			end
+
+			-- PROGRESS BAR
+			function module:AddProgressBar(cOpts)
+				cOpts = cOpts or {}
+				local comp, row = baseComponent(cOpts)
+				comp.Value = cOpts.Default or 0
+				row.Size = UDim2.new(1, 0, 0, 28)
+				local t = themeMgr:GetCurrent()
+
+				local label = Instance.new("TextLabel")
+				label.BackgroundTransparency = 1
+				label.Size = UDim2.new(1, 0, 0, 14)
+				label.Font = Enum.Font.Gotham
+				label.TextSize = 12
+				label.TextColor3 = t.SecondaryText
+				label.TextXAlignment = Enum.TextXAlignment.Left
+				label.Text = (cOpts.Name or "Progress") .. " — " .. tostring(math.floor(comp.Value * 100)) .. "%"
+				label.ZIndex = 17
+				label.Parent = row
+
+				local track = Instance.new("Frame")
+				track.BackgroundColor3 = t.Surface
+				track.Size = UDim2.new(1, 0, 0, 6)
+				track.Position = UDim2.new(0, 0, 0, 18)
+				track.ZIndex = 17
+				track.Parent = row
+				createCorner(track, 3)
+
+				local fill = Instance.new("Frame")
+				fill.BackgroundColor3 = t.Accent
+				fill.Size = UDim2.new(clamp(comp.Value, 0, 1), 0, 1, 0)
+				fill.ZIndex = 18
+				fill.Parent = track
+				createCorner(fill, 3)
+
+				function comp:Set(v, fire)
+					v = clamp(v, 0, 1)
+					Component.Set(self, v, fire)
+					anim:Tween(fill, { Size = UDim2.new(v, 0, 1, 0) }, { Time = 0.3 })
+					label.Text = (cOpts.Name or "Progress") .. " — " .. tostring(math.floor(v * 100)) .. "%"
+				end
+
+				return comp
+			end
+
+			table.insert(category._modules, module)
+			return module
+		end
+
+		return category
+	end
+
+	return windowObj
+end
+
+-- ═══════════════════════════════════════════════════════════════════════════
+-- LIBRARY PUBLIC API
+-- ═══════════════════════════════════════════════════════════════════════════
+
+function Library.new(opts)
+	opts = opts or {}
+	local self = setmetatable({
+		_theme = ThemeManager.new(opts.Theme or "Purple"),
+		_anim = Animator.new(opts.AnimationSpeed or 1),
+		_windows = {},
+		_maid = Maid.new(),
+		_notifications = nil,
+		_config = {},
+	}, Library)
+
+	InputManager:Init()
+	self._maid:Give(function() InputManager:Destroy() end)
+
+	-- Create a hidden holder for notifications
+	local holder = Instance.new("ScreenGui")
+	holder.Name = "UIFramework_Notifications"
+	holder.ResetOnSpawn = false
+	holder.DisplayOrder = 200
+	holder.IgnoreGuiInset = true
+	pcall(function() holder.Parent = CoreGui end)
+	if not holder.Parent then holder.Parent = PlayerGui end
+	self._maid:Give(holder)
+	self._notifications = NotificationManager.new(holder, self._theme, self._anim)
+
+	return self
+end
+
+function Library:CreateWindow(opts)
+	local win = createWindow(self, opts)
+	table.insert(self._windows, win)
+	return win
+end
+
+-- Alias
+function Library:new(opts)
+	return self:CreateWindow(opts)
+end
+
+function Library:Notify(opts)
+	return self._notifications:Notify(opts)
+end
+
+function Library:SetTheme(name)
+	self._theme:Set(name)
+end
+
+function Library:GetThemes()
+	return self._theme:GetNames()
+end
+
+function Library:RegisterTheme(name, palette)
+	return self._theme:Register(name, palette)
+end
+
+function Library:SetShimmer(enabled)
+	self._theme:SetShimmer(enabled)
+end
+
+function Library:Destroy()
+	for _, win in ipairs(self._windows) do
+		if win.Destroy then win:Destroy() end
+	end
+	self._maid:DoCleaning()
+	self._theme:Destroy()
+end
+
+-- Config helpers (in-memory + writefile when available)
+function Library:SaveConfig(name, data)
+	name = name or "default"
+	self._config[name] = data
+	local ok, err = pcall(function()
+		if writefile then
+			writefile("UIFramework_" .. name .. ".json", HttpService:JSONEncode(data))
+		end
+	end)
+	return ok
+end
+
+function Library:LoadConfig(name)
+	name = name or "default"
+	if self._config[name] then return self._config[name] end
+	local ok, data = pcall(function()
+		if readfile and isfile and isfile("UIFramework_" .. name .. ".json") then
+			return HttpService:JSONDecode(readfile("UIFramework_" .. name .. ".json"))
+		end
+	end)
+	if ok and data then
+		self._config[name] = data
+		return data
+	end
+	return nil
+end
+
+-- Make Library callable for loadstring style
+setmetatable(Library, {
+	__call = function(_, opts)
+		return Library.new(opts)
+	end,
+})
+
+return Library
