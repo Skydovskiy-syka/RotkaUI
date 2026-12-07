@@ -1,0 +1,293 @@
+--[[
+	╔══════════════════════════════════════════════════════════════════════════╗
+	║  CelestialUI — демо-скрипт через loadstring(game:HttpGet(url))           ║
+	╚══════════════════════════════════════════════════════════════════════════╝
+
+	Работает в executor'е (Delta / Wave / Solara / Xeno / ...).
+	В Studio НЕ работает: там нет loadstring и HttpGet.
+
+	Что делает:
+	  1) Скачивает CelestialUI.lua с GitHub.
+	  2) Форсит `RUN_DEMO = false`, чтобы модуль не открывал своё демо.
+	  3) Загружает модуль через loadstring.
+	  4) Строит демо-окно: Combat / Visuals / Movement / Test / HUD + Configs.
+	  5) В функции "Test All Settings" — ВСЕ типы настроек (Toggle / Slider / Mode).
+
+	Управление:
+	  RightShift — показать/скрыть окно.
+	  ЛКМ по функции — вкл/выкл.
+	  ПКМ по функции (долгое нажатие на сенсоре) — открыть/закрыть Dropdown.
+	  В Dropdown у любой функции есть строка Bind:
+	    ЛКМ — назначить клавишу, ПКМ / Esc / Bksp — очистить.
+]]
+
+-- ============================================================================
+-- 1. Загрузка модуля
+-- ============================================================================
+local URL = "https://raw.githubusercontent.com/Skydovskiy-syka/RotkaUI/refs/heads/main/CelestialUI.lua"
+
+-- Проверка окружения
+if type(game.HttpGet) ~= "function" then
+	error("[Demo] game:HttpGet недоступен — нужен executor (Studio не подходит).")
+end
+if type(loadstring) ~= "function" and type(getfenv) ~= "function" then
+	error("[Demo] loadstring недоступен — нужен executor.")
+end
+
+-- Скачивание исходника
+local ok, source = pcall(function()
+	return game:HttpGet(URL)
+end)
+if not ok or type(source) ~= "string" or #source < 100 then
+	error("[Demo] Не удалось скачать CelestialUI: " .. tostring(source))
+end
+
+-- Форсим RUN_DEMO = false, чтобы модуль вернул библиотеку,
+-- а не открыл своё собственное демо-окно.
+source = source:gsub("local RUN_DEMO%s*=%s*true", "local RUN_DEMO = false")
+source = source:gsub("local RUN_DEMO%s*=%s*false",  "local RUN_DEMO = false") -- на всякий
+
+-- Компиляция
+local chunk, compileErr = loadstring(source, "=CelestialUI")
+if not chunk then
+	error("[Demo] loadstring: " .. tostring(compileErr))
+end
+
+-- Исполнение в защищённом режиме
+local okRun, UI = pcall(chunk)
+if not okRun then
+	error("[Demo] Ошибка при выполнении CelestialUI: " .. tostring(UI))
+end
+if type(UI) ~= "table" or type(UI.new) ~= "function" then
+	error("[Demo] CelestialUI не вернул библиотеку (RUN_DEMO всё ещё true?): " .. typeof(UI))
+end
+
+print("[CelestialUI Demo] Модуль загружен с " .. URL)
+
+-- ============================================================================
+-- 2. Окно
+-- ============================================================================
+local window = UI.new({
+	Name = "Celestial Demo",
+	UID  = "DEMO-001",
+	ToggleKey = Enum.KeyCode.RightShift,
+})
+
+-- ============================================================================
+-- 3. Колонка Combat
+-- ============================================================================
+local combat = window:AddColumn("Combat")
+
+local attackAura = combat:AddFunction({
+	Name = "Attack Aura",
+	Flag = "Combat.AttackAura",
+	Bind = { Key = Enum.KeyCode.R },
+	Callback = function(enabled: boolean)
+		print(("[Aura] enabled = %s"):format(tostring(enabled)))
+	end,
+})
+attackAura:AddToggle({
+	Name = "Players",
+	Default = true,
+	Callback = function(v) print("[Aura] Players =", v) end,
+})
+attackAura:AddToggle({
+	Name = "NPCs",
+	Default = false,
+	Callback = function(v) print("[Aura] NPCs =", v) end,
+})
+attackAura:AddSlider({
+	Name = "Range",
+	Min = 1, Max = 6, Default = 3, Step = 0.1, Suffix = " st",
+	Callback = function(v) print("[Aura] Range =", v) end,
+})
+attackAura:AddMode({
+	Name = "Mode",
+	Options = { "Single", "Multi", "Smart" },
+	Default = "Single",
+	Callback = function(v) print("[Aura] Mode =", v) end,
+})
+
+local aimbot = combat:AddFunction({
+	Name = "Aimbot",
+	Flag = "Combat.Aimbot",
+	Bind = { Key = Enum.KeyCode.Q },
+	Callback = function(enabled: boolean)
+		print(("[Aimbot] enabled = %s"):format(tostring(enabled)))
+	end,
+})
+aimbot:AddMode({
+	Name = "Target",
+	Options = { "Head", "Torso", "Nearest" },
+	Default = "Head",
+})
+aimbot:AddSlider({
+	Name = "Smooth",
+	Min = 0.05, Max = 1, Default = 0.25, Step = 0.01, Decimals = 2,
+})
+aimbot:AddToggle({ Name = "Visible Only", Default = true })
+
+combat:AddFunction({
+	Name = "Silent Aim",
+	Flag = "Combat.SilentAim",
+	Bind = { Key = Enum.KeyCode.Z },
+	Callback = function(enabled: boolean)
+		print(("[SilentAim] enabled = %s"):format(tostring(enabled)))
+	end,
+})
+
+-- ============================================================================
+-- 4. Колонка Visuals
+-- ============================================================================
+local visuals = window:AddColumn("Visuals")
+
+local esp = visuals:AddFunction({
+	Name = "Player ESP",
+	Flag = "Visuals.ESP",
+	Bind = { Key = Enum.KeyCode.E },
+	Callback = function(enabled: boolean)
+		print(("[ESP] enabled = %s"):format(tostring(enabled)))
+	end,
+})
+esp:AddToggle({ Name = "Boxes",  Default = true  })
+esp:AddToggle({ Name = "Names",  Default = true  })
+esp:AddToggle({ Name = "Health", Default = true  })
+esp:AddToggle({ Name = "Tracer", Default = false })
+esp:AddSlider({
+	Name = "Distance",
+	Min = 50, Max = 1000, Default = 300, Step = 25, Suffix = " m",
+})
+
+visuals:AddFunction({
+	Name = "Night Vision",
+	Flag = "Visuals.NightVision",
+	Bind = { Key = Enum.KeyCode.N },
+	Callback = function(enabled: boolean)
+		print(("[NV] enabled = %s"):format(tostring(enabled)))
+	end,
+})
+
+visuals:AddFunction({
+	Name = "Fullbright",
+	Flag = "Visuals.Fullbright",
+	Bind = { Key = Enum.KeyCode.L },
+	Callback = function(enabled: boolean)
+		print(("[Fullbright] enabled = %s"):format(tostring(enabled)))
+	end,
+})
+
+-- ============================================================================
+-- 5. Колонка Movement
+-- ============================================================================
+local movement = window:AddColumn("Movement")
+
+local speedHack = movement:AddFunction({
+	Name = "Speed Hack",
+	Flag = "Movement.Speed",
+	Bind = { Key = Enum.KeyCode.X },
+	Callback = function(enabled: boolean)
+		print(("[Speed] enabled = %s"):format(tostring(enabled)))
+	end,
+})
+speedHack:AddSlider({
+	Name = "Speed",
+	Min = 16, Max = 120, Default = 35, Step = 1, Suffix = " sps",
+})
+speedHack:AddMode({
+	Name = "Mode",
+	Options = { "Normal", "Blatant" },
+	Default = "Normal",
+})
+
+local fly = movement:AddFunction({
+	Name = "Fly",
+	Flag = "Movement.Fly",
+	Bind = { Key = Enum.KeyCode.F },
+	Callback = function(enabled: boolean)
+		print(("[Fly] enabled = %s"):format(tostring(enabled)))
+	end,
+})
+fly:AddSlider({ Name = "Speed", Min = 10, Max = 200, Default = 60, Step = 5 })
+fly:AddToggle({ Name = "Auto-Jump", Default = false })
+
+-- ============================================================================
+-- 6. Колонка Test — ВСЕ типы настроек
+-- ============================================================================
+local testCol = window:AddColumn("Test")
+
+local testFn = testCol:AddFunction({
+	Name = "Test All Settings",
+	Flag = "Test.AllSettings",
+	Bind = { Key = Enum.KeyCode.T },
+	Callback = function(enabled: boolean)
+		print(("[Test] function = %s"):format(tostring(enabled)))
+	end,
+})
+
+-- 1) Toggle (on)
+testFn:AddToggle({
+	Name = "Toggle (on)", Default = true,
+	Callback = function(v) print("[Test] Toggle (on):", v) end,
+})
+
+-- 2) Toggle (off)
+testFn:AddToggle({
+	Name = "Toggle (off)", Default = false,
+	Callback = function(v) print("[Test] Toggle (off):", v) end,
+})
+
+-- 3) Slider целочисленный
+testFn:AddSlider({
+	Name = "Slider Int", Min = 0, Max = 100, Default = 50, Step = 1,
+	Callback = function(v) print("[Test] Slider Int:", v) end,
+})
+
+-- 4) Slider с плавающим шагом и 2 знаками
+testFn:AddSlider({
+	Name = "Slider Float", Min = 0, Max = 1, Default = 0.5, Step = 0.01, Decimals = 2,
+	Callback = function(v) print("[Test] Slider Float:", v) end,
+})
+
+-- 5) Slider с суффиксом
+testFn:AddSlider({
+	Name = "Slider + suffix", Min = 1, Max = 10, Default = 5, Step = 0.5, Suffix = " st",
+	Callback = function(v) print("[Test] Slider suffix:", v) end,
+})
+
+-- 6) Mode с 4 опциями
+testFn:AddMode({
+	Name = "Mode 4 options",
+	Options = { "Alpha", "Beta", "Gamma", "Delta" }, Default = "Beta",
+	Callback = function(v) print("[Test] Mode 4:", v) end,
+})
+
+-- 7) Mode с 2 опциями
+testFn:AddMode({
+	Name = "Mode 2 options",
+	Options = { "On", "Off" }, Default = "On",
+	Callback = function(v) print("[Test] Mode 2:", v) end,
+})
+
+-- Вторая функция в той же колонке: только Bind, без настроек
+testCol:AddFunction({
+	Name = "Test Bind Only",
+	Flag = "Test.BindOnly",
+	Bind = { Key = Enum.KeyCode.Y },
+	Callback = function(enabled: boolean)
+		print(("[Test] Bind Only = %s"):format(tostring(enabled)))
+	end,
+})
+
+-- ============================================================================
+-- 7. HUD (если модуль его отдаёт) + Configs
+-- ============================================================================
+if UI.Features and type(UI.Features.HUD) == "function" then
+	local hudColumn = window:AddColumn("HUD")
+	UI.Features.HUD(window, hudColumn)
+else
+	warn("[Demo] UI.Features.HUD не найден — пропускаем HUD.")
+end
+
+window:AddConfigsColumn()
+
+print("[CelestialUI Demo] OK. Нажмите RightShift для открытия окна.")
