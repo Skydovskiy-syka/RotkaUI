@@ -68,8 +68,8 @@ print("[CelestialUI Demo] Модуль загружен с " .. URL)
 -- 2. Окно
 -- ============================================================================
 local window = UI.new({
-	Name = "Celestial Demo",
-	UID  = "DEMO-001",
+	Name = "Celestial",
+	UID  = "228-1337",
 	ToggleKey = Enum.KeyCode.RightShift,
 })
 
