@@ -1496,7 +1496,6 @@ function Module:SetEnabled(state: boolean, silent: boolean?)
 	end
 	self.Enabled = state
 	self:_refresh(true)
-	if self.Window.HUD then self.Window.HUD:RefreshModules() end
 	if self.Callback and not silent then
 		task.spawn(self.Callback, state)
 	end
@@ -2703,7 +2702,6 @@ function Window:Notify(title: string, text: string?, duration: number?)
 end
 
 function Window:Destroy()
-	if self.HUD then self.HUD:Destroy() end
 	for _, conn in ipairs(self._conns) do
 		conn:Disconnect()
 	end
@@ -2728,249 +2726,6 @@ function makeDraggable(win: any, handle: GuiObject, target: GuiObject)
 			local d = i.Position - startInput
 			target.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
 		end)
-	end)
-end
-
-----------------------------------------------------------------------
--- CELESTIAL HUD: встроенный HUD, полностью управляемый Window.Theme
-----------------------------------------------------------------------
-function Window:_buildHUD()
-	local player = Players.LocalPlayer
-	local mobile = self.IsMobile
-	local hudGui = create("ScreenGui", {
-		Name = "CelestialHUD", ResetOnSpawn = false, IgnoreGuiInset = not mobile,
-		DisplayOrder = 90, ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
-		Parent = self.Gui,
-	})
-	self.HUDGui = hudGui
-	local hud = { Rows = {}, Destroyed = false, Widgets = {}, _connections = {}, Window = self }
-	self.HUD = hud
-
-	-- Телефон: HUD компактнее и раскладывается сам. Перетаскивание отключено:
-	-- касания нужны игре (камера, джойстик), а HUD не должен их перехватывать.
-	local wmW, wmH, wmSize = 300, 30, 13
-	local arrW, arrRow, arrSize = 220, 20, 13
-	local wgW, wgRow, wgSize = 205, 19, 11
-	if mobile then
-		wmW, wmH, wmSize = 230, 28, 12
-		arrW, arrRow, arrSize = 150, 22, 13
-		wgW, wgRow, wgSize = 172, 20, 12
-	end
-
-	local function track(conn)
-		table.insert(hud._connections, conn)
-		return conn
-	end
-	local function frame(name, size, parent)
-		local obj = create("Frame", {Name=name, Size=size, BorderSizePixel=0, Parent=parent})
-		corner(obj, 6)
-		return obj
-	end
-	local function label(parent, name, size, pos, textValue, textSize)
-		return create("TextLabel", {Name=name, BackgroundTransparency=1, BorderSizePixel=0,
-			Size=size, Position=pos, Text=textValue or "", TextSize=textSize or 13,
-			Font=FONT_MED, TextXAlignment=Enum.TextXAlignment.Left,
-			TextYAlignment=Enum.TextYAlignment.Center, TextTruncate=Enum.TextTruncate.AtEnd,
-			Parent=parent})
-	end
-	local function themeObject(obj, prop, key)
-		self:_bind(function(t)
-			if obj.Parent then obj[prop] = t[key] end
-		end)
-	end
-
-	-- Область HUD: размер ScreenGui, запасной вариант — вьюпорт камеры.
-	local function area(): Vector2
-		local s = hudGui.AbsoluteSize
-		if s.X > 0 and s.Y > 0 then
-			return s
-		end
-		local cam = workspace.CurrentCamera
-		return cam and cam.ViewportSize or Vector2.new(800, 600)
-	end
-	local function draggable(obj, handle)
-		if mobile then
-			return
-		end
-		handle = handle or obj
-		track(handle.InputBegan:Connect(function(input)
-			if not isPress(input) then return end
-			local sx, sy = guiPos(obj, area())
-			local startInput = input.Position
-			trackDrag(input, function(i)
-				local d = i.Position - startInput
-				clampInGui(obj, area(), sx + d.X, sy + d.Y)
-			end)
-		end))
-	end
-
-	-- Watermark: ник, user id и локальное время (на телефоне без user id).
-	local watermark = frame("Watermark", UDim2.fromOffset(wmW, wmH), hudGui)
-	watermark.Position = mobile and UDim2.new(0.5, -wmW / 2, 0, 6) or UDim2.fromOffset(110, 10)
-	local wmStroke = create("UIStroke", {Thickness=1, Parent=watermark})
-	local wmText = label(watermark, "Content", UDim2.new(1,-16,1,0), UDim2.fromOffset(8,0), "", wmSize)
-	wmText.TextXAlignment = Enum.TextXAlignment.Center
-	themeObject(watermark, "BackgroundColor3", "Background")
-	themeObject(wmStroke, "Color", "Stroke")
-	self:_bind(function(t) wmText.TextColor3 = t.Text end)
-	local function updateWatermark()
-		if hud.Destroyed then return end
-		local timeText = os.date("%H:%M")
-		if mobile then
-			wmText.Text = string.upper(player.Name) .. "  »  " .. timeText
-		else
-			wmText.Text = string.upper(player.Name) .. "  »  " .. tostring(player.UserId) .. "  »  " .. timeText
-		end
-	end
-	draggable(watermark)
-
-	-- ArrayList: только реальные модули этой библиотеки.
-	-- AnchorPoint (0,0): иначе clamp по AbsolutePosition сдвигал список влево на его ширину.
-	local arrayRoot = create("Frame", {Name="ArrayList", BackgroundTransparency=1,
-		Position = mobile and UDim2.new(1, -(arrW + self.M.opener + 20), 0, 12) or UDim2.new(1, -(arrW + 10), 0, 55),
-		Size=UDim2.fromOffset(arrW,0), AutomaticSize=Enum.AutomaticSize.Y, Parent=hudGui})
-	create("UIListLayout", {Padding=UDim.new(0,3), SortOrder=Enum.SortOrder.LayoutOrder,
-		HorizontalAlignment=Enum.HorizontalAlignment.Right, Parent=arrayRoot})
-	local function refreshArray()
-		for _, child in ipairs(arrayRoot:GetChildren()) do if child:IsA("TextLabel") then child:Destroy() end end
-		local active = {}
-		for _, mod in ipairs(self.Modules) do if mod.Enabled then table.insert(active, mod) end end
-		table.sort(active, function(a,b) return a.Name < b.Name end)
-		for i, mod in ipairs(active) do
-			local bind = (mod.Bind and not mobile) and ("  [" .. mod.Bind.Name .. "]") or ""
-			local row = label(arrayRoot, "Module_"..i, UDim2.fromOffset(arrW,arrRow), UDim2.new(), mod.Name .. bind, arrSize)
-			row.LayoutOrder = i
-			row.TextXAlignment = Enum.TextXAlignment.Right
-			row.BackgroundTransparency = 0.12
-			row.BackgroundColor3 = self.Theme.Surface
-			row.TextColor3 = self.Theme.Accent
-		end
-	end
-	draggable(arrayRoot)
-
-	-- Target HUD: данные приходят из SetTarget, пока их нет — скрыт.
-	local targetRoot = frame("TargetHud", UDim2.fromOffset(212,62), hudGui)
-	targetRoot.Visible = false
-	targetRoot.Position = UDim2.new(0.5,-106,mobile and 0.6 or 0.72,0)
-	local targetStroke = create("UIStroke", {Thickness=1, Parent=targetRoot})
-	local targetName = label(targetRoot,"TargetName",UDim2.new(1,-16,0,22),UDim2.fromOffset(8,5),"",14)
-	local hpBack = frame("HealthBack", UDim2.new(1,-16,0,9), targetRoot)
-	hpBack.Position = UDim2.fromOffset(8,39)
-	local hpFill = frame("HealthFill", UDim2.fromScale(1,1), hpBack)
-	local hpText = label(targetRoot,"HealthText",UDim2.new(1,-16,0,17),UDim2.fromOffset(8,23),"",11)
-	themeObject(targetRoot,"BackgroundColor3","Background")
-	themeObject(targetStroke,"Color","Stroke")
-	self:_bind(function(t) targetName.TextColor3=t.Text; hpText.TextColor3=t.SubText; hpBack.BackgroundColor3=t.Field; hpFill.BackgroundColor3=t.Accent end)
-	draggable(targetRoot)
-	function hud:SetTarget(targetPlayer, humanoid)
-		if self.Destroyed then return end
-		if not targetPlayer or not humanoid then targetRoot.Visible=false; return end
-		targetRoot.Visible=true
-		targetName.Text=targetPlayer.DisplayName or targetPlayer.Name
-		local ratio = humanoid.MaxHealth > 0 and math.clamp(humanoid.Health/humanoid.MaxHealth,0,1) or 0
-		hpFill.Size=UDim2.fromScale(ratio,1)
-		hpText.Text=string.format("HP: %.1f / %.1f", humanoid.Health, humanoid.MaxHealth)
-	end
-
-	-- Панели с реальными данными. По умолчанию пустые; строки задаёт вызывающий код.
-	-- Телефон: панели лежат в одной колонке слева (скрытые места не занимают).
-	local widgetHost = hudGui
-	if mobile then
-		widgetHost = create("Frame", {Name="Widgets", BackgroundTransparency=1,
-			Position=UDim2.fromOffset(8,44), Size=UDim2.fromOffset(wgW,0),
-			AutomaticSize=Enum.AutomaticSize.Y, Parent=hudGui})
-		create("UIListLayout", {Padding=UDim.new(0,6), SortOrder=Enum.SortOrder.LayoutOrder, Parent=widgetHost})
-	end
-	local function buildWidget(name, title, xScale, yOffset)
-		local root = frame(name, UDim2.fromOffset(wgW,30), widgetHost)
-		if not mobile then root.Position=UDim2.new(xScale,0,0,yOffset) end
-		local head=frame("Header",UDim2.new(1,0,0,26),root)
-		local headText=label(head,"Title",UDim2.new(1,-14,1,0),UDim2.fromOffset(7,0),title,wgSize+1)
-		local body=frame("Body",UDim2.new(1,0,0,0),root)
-		body.Position=UDim2.fromOffset(0,28)
-		themeObject(root,"BackgroundColor3","Background")
-		themeObject(head,"BackgroundColor3","Surface")
-		themeObject(body,"BackgroundColor3","Background")
-		self:_bind(function(t) headText.TextColor3=t.Accent end)
-		local widget={Root=root,Body=body,Rows={}}
-		hud.Widgets[name]=widget
-		root.Visible=false
-		draggable(root)
-		return widget
-	end
-	function hud:SetRows(widgetName, rows)
-		if self.Destroyed then return end
-		local widget=self.Widgets[widgetName]
-		if not widget then return end
-		widget.Rows=type(rows)=="table" and rows or {}
-		for _, child in ipairs(widget.Body:GetChildren()) do if child.Name=="DataRow" then child:Destroy() end end
-		for i, item in ipairs(widget.Rows) do
-			local left=type(item)=="table" and tostring(item[1] or "") or tostring(item)
-			local right=type(item)=="table" and tostring(item[2] or "") or ""
-			local row=label(widget.Body,"DataRow",UDim2.new(1,-14,0,wgRow),UDim2.fromOffset(7,(i-1)*wgRow),left..(right~="" and ("     "..right) or ""),wgSize)
-			row.Name="DataRow"
-			self.Window:_bind(function(t) if row.Parent then row.TextColor3=t.Text end end)
-		end
-		widget.Body.Size=UDim2.new(1,0,0,#widget.Rows*wgRow+5)
-		widget.Root.Size=UDim2.new(0,wgW,0,30+#widget.Rows*wgRow+5)
-		widget.Root.Visible=#widget.Rows>0
-	end
-	buildWidget("Cooldowns","Cooldowns",0.20,110)
-	buildWidget("Potions","Potions",0.53,110)
-	if not mobile then
-		buildWidget("Keybinds","Keybinds",0.02,250) -- на телефоне клавиш нет
-	end
-	buildWidget("StaffViewer","Staff Viewer",0.58,390)
-
-	function hud:RefreshModules()
-		if self.Destroyed then return end
-		refreshArray()
-		local rows={}
-		for _, mod in ipairs(self.Window.Modules) do
-			if mod.Enabled and mod.Bind then table.insert(rows,{mod.Name,"["..mod.Bind.Name.."]"}) end
-		end
-		self:SetRows("Keybinds",rows)
-	end
-	function hud:ApplyTheme(theme)
-		-- All theme-sensitive objects are registered through Window:_bind.
-		-- SetTheme triggers those bindings; this method exists for external callers.
-		return theme == self.Window.Theme
-	end
-	function hud:Destroy()
-		if self.Destroyed then return end
-		self.Destroyed=true
-		for _, conn in ipairs(self._connections) do pcall(function() conn:Disconnect() end) end
-		table.clear(self._connections)
-		if hudGui.Parent then hudGui:Destroy() end
-	end
-
-	-- Время обновляем раз в секунду (раньше — каждый кадр: лишняя работа, особенно на телефоне).
-	task.spawn(function()
-		while not hud.Destroyed do
-			updateWatermark()
-			task.wait(1)
-		end
-	end)
-
-	-- ПК: держим перетаскиваемые элементы внутри экрана. На телефоне раскладка
-	-- задаётся долями экрана и подстраивается сама, clamp не нужен.
-	local function clampAll()
-		local a = area()
-		for _, obj in ipairs({watermark, arrayRoot, targetRoot}) do
-			if obj.Parent then clampInGui(obj, a) end
-		end
-	end
-	if not mobile then
-		track(workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(clampAll))
-		local cam=workspace.CurrentCamera
-		if cam then track(cam:GetPropertyChangedSignal("ViewportSize"):Connect(clampAll)) end
-		track(hudGui:GetPropertyChangedSignal("AbsoluteSize"):Connect(clampAll))
-	end
-	self:_bind(function(theme) hud:ApplyTheme(theme) end)
-	task.defer(function()
-		if not mobile then clampAll() end
-		refreshArray()
-		updateWatermark()
 	end)
 end
 
@@ -3447,7 +3202,6 @@ function Window:_build(config: WindowConfig, player: Player)
 	self._themesTab = themesTab
 	self:_buildConfigs(configsTab.Page)
 	self:_renderThemes()
-	self:_buildHUD()
 
 	folderBtn.MouseButton1Click:Connect(function()
 		self:_selectTab(configsTab)
