@@ -132,6 +132,10 @@
 		win:Notify("Готово", "Текст", 3, "success")  -- 4-й аргумент: "info" | "success" | "error" | rbxassetid
 		Celestial.GetIcon("JumpCircle_1")    -- любая встроенная иконка/ассет по имени
 		Celestial.Icons.Default              -- иконка для вкладок, имя которых библиотека не узнала
+		Celestial.Icons.Gear = "rbxassetid://..."   -- шестерёнка (карточка, панель настроек, вкладка Themes)
+		Celestial.Icons.Arrow = "rbxassetid://..."  -- стрелка в дропдауне (поворачивается при открытии)
+		Celestial.new({ Icons = { Gear = "...", Arrow = "..." } })  -- то же, но только для этого окна
+		(ставить до Celestial.new; ключи: Gear, Arrow, Bind, Logo, Themes, Configs, Default + имена вкладок)
 
 	Цвет от библиотеки (для визуальных модулей: ESP, круги прыжка, стрелки и т.п.):
 		Ключи цвета: "Accent", "Accent2", "Mid", "Top", "Bottom", "Text" ... и "Flow" — переливающаяся
@@ -442,6 +446,8 @@ Celestial.Assets = {
 	NotifySuccess = "rbxassetid://133903701251813",
 	NotifyError = "rbxassetid://97006717471368",
 	Logo = "rbxassetid://107544393799555",
+	Gear = "rbxassetid://102701172914956",
+	Arrow = "rbxassetid://110673274561014",
 	Search = "rbxassetid://77792594034833",
 	CardSettings = "rbxassetid://70445818535737",
 	CardBind = "rbxassetid://99134701029849",
@@ -451,6 +457,7 @@ Celestial.Assets = {
 	TabRender = "rbxassetid://132146349957456",
 	TabPlayer = "rbxassetid://109208978556420",
 	TabUtil = "rbxassetid://110673274561014",
+	TabThemes = "rbxassetid://79654107994733",
 	ESP_Marker = "rbxassetid://98895692386605",
 	ESP_Glow = "rbxassetid://113811631285995",
 	ESP_TexGlow = "rbxassetid://131714557140415",
@@ -475,8 +482,9 @@ Celestial.Icons = {
 	Player = Celestial.Assets.TabPlayer,
 	Util = Celestial.Assets.TabUtil,
 	Configs = Celestial.Assets.Config,
-	Themes = "✿",
+	Themes = "Celestial.Assets.TabThemes",
 	Gear = "⚙",
+	Arrow = "▾", -- стрелка в дропдауне (глиф или rbxassetid)
 	Bind = Celestial.Assets.CardBind,
 	Logo = Celestial.Assets.Logo,
 	Search = Celestial.Assets.Search,
@@ -1413,6 +1421,15 @@ function Window:_addTab(name: string, icon: string?, sectionName: string, kind: 
 	return tab
 end
 
+-- Служебная иконка (Gear, Arrow, Bind ...): подмена окна -> Celestial.Icons.
+function Window:_iconFor(key: string): string
+	local own = self.IconOverrides and self.IconOverrides[key]
+	if type(own) == "string" and own ~= "" then
+		return own
+	end
+	return Celestial.Icons[key]
+end
+
 function Window:GetIcon(name: string): string
 	return Celestial.GetIcon(name, self.IconOverrides)
 end
@@ -1680,7 +1697,7 @@ function Window:_createModule(tab: any, cfg: ModuleConfig): any
 		Visible = false,
 		Parent = row,
 	})
-	local gearIcon = makeIcon(gear, Celestial.Icons.Gear, M.gearIcon, {
+	local gearIcon = makeIcon(gear, self:_iconFor("Gear"), M.gearIcon, {
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.fromScale(0.5, 0.5),
 	})
@@ -1697,7 +1714,7 @@ function Window:_createModule(tab: any, cfg: ModuleConfig): any
 		LayoutOrder = 3,
 		Parent = row,
 	})
-	local clipIcon = makeIcon(clip, Celestial.Icons.Bind, M.bindIcon, {
+	local clipIcon = makeIcon(clip, self:_iconFor("Bind"), M.bindIcon, {
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.fromScale(0.5, 0.5),
 	})
@@ -1999,7 +2016,7 @@ function Module:_ensureSettings(): any
 		Size = UDim2.new(1, -(40 + M.panelClose + 14), 1, 0),
 		Parent = header,
 	})
-	local headIcon = makeIcon(header, Celestial.Icons.Gear, 15, {
+	local headIcon = makeIcon(header, self.Window:_iconFor("Gear"), 15, {
 		AnchorPoint = Vector2.new(0, 0.5),
 		Position = UDim2.new(0, 12, 0.5, 0),
 	})
@@ -2434,14 +2451,14 @@ function Module:AddDropdown(cfg: { Name: string, Options: { string }, Default: s
 		Position = UDim2.new(0.5, 0, 0, 0),
 		Size = UDim2.new(0.5, -34, 1, 0),
 	}, "SubText")
-	local arrow = win:_label(header, {
-		Text = "▾",
-		TextSize = 14,
-		TextXAlignment = Enum.TextXAlignment.Center,
+	local arrow = makeIcon(header, win:_iconFor("Arrow"), 14, {
 		AnchorPoint = Vector2.new(1, 0.5),
 		Position = UDim2.new(1, -10, 0.5, 0),
 		Size = UDim2.fromOffset(16, 16),
-	}, "SubText")
+	})
+	win:_bind(function(theme)
+		setIconColor(arrow, theme.SubText)
+	end)
 
 	local list = create("Frame", {
 		BackgroundTransparency = 1,
@@ -3460,7 +3477,7 @@ function Window:_build(config: WindowConfig, player: Player)
 		Size = UDim2.fromOffset(M.barBtn, M.barBtn),
 		Parent = top,
 	})
-	local themeIcon = makeIcon(themeBtn, Celestial.Icons.Gear, M.barIcon, {
+	local themeIcon = makeIcon(themeBtn, self:_iconFor("Gear"), M.barIcon, {
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.fromScale(0.5, 0.5),
 	})
