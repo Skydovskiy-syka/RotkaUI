@@ -124,6 +124,13 @@
 		win:Notify("Заголовок", "Текст", 3)   -- всплывающее уведомление
 		win:SetVisible(true) / win:Toggle() / win:Destroy()
 
+	Телефон (авто: TouchEnabled и нет клавиатуры; принудительно: Celestial.new({ Mobile = true })):
+		- окно на весь экран (с полями), открывается плавающей кнопкой, которую можно двигать;
+		- в портрете вкладки сворачиваются в колонку иконок; зоны касания >= 44px;
+		- вместо клавиш-биндов: значок-скрепка на карточке «закрепляет» модуль плавающей кнопкой
+		  (mod:SetPinned(true) или Pinned = true в конфиге модуля);
+		- HUD раскладывается сам (без перетаскивания), блюр по умолчанию выключен.
+
 	Важно: Callback'и — клиентская логика UI. Любой геймплей (здоровье, валюта, урон)
 	должен проверяться на сервере; клиенту доверять нельзя.
 ]]
@@ -139,6 +146,21 @@ local WHITE = Color3.new(1, 1, 1)
 local FONT_BOLD = Enum.Font.GothamBold
 local FONT_MED = Enum.Font.GothamMedium
 local makeDraggable -- определяется ниже (нужен и Window, и Module)
+
+-- Телефон/планшет без мыши: hover там «залипает», поэтому hover-анимации выключаем.
+local HOVER_OK = not (UserInputService.TouchEnabled and not UserInputService.MouseEnabled)
+
+local function detectMobile(): boolean
+	return UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
+end
+
+local function onHover(obj: GuiObject, enter: () -> (), leave: () -> ())
+	if not HOVER_OK then
+		return
+	end
+	obj.MouseEnter:Connect(enter)
+	obj.MouseLeave:Connect(leave)
+end
 
 ----------------------------------------------------------------------
 -- Типы публичного API (аннотации границ; в рантайме не проверяются)
@@ -169,6 +191,7 @@ export type WindowConfig = {
 	Theme: string?,
 	Parent: Instance?,
 	OnExit: (() -> ())?,
+	Mobile: boolean?,
 }
 
 export type ModuleConfig = {
@@ -177,6 +200,7 @@ export type ModuleConfig = {
 	Enabled: boolean?,
 	Bind: Enum.KeyCode?,
 	Callback: ((enabled: boolean) -> ())?,
+	Pinned: boolean?,
 }
 
 ----------------------------------------------------------------------
@@ -213,14 +237,83 @@ local function isPress(input: InputObject): boolean
 	return input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch
 end
 
-local function isMove(input: InputObject): boolean
-	return input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch
+-- Перетаскивание ОДНИМ конкретным касанием (или кнопкой мыши). Остальные пальцы
+-- (джойстик, камера) игнорируются, иначе окно «прыгает», пока вторым пальцем ведут персонажа.
+local function trackDrag(input: InputObject, onMove: (InputObject) -> (), onEnd: ((boolean) -> ())?)
+	local touch = (input.UserInputType == Enum.UserInputType.Touch)
+	local moveConn, endConn, stateConn
+	local done = false
+	local function finish(cancelled: boolean)
+		if done then
+			return
+		end
+		done = true
+		moveConn:Disconnect()
+		endConn:Disconnect()
+		stateConn:Disconnect()
+		if onEnd then
+			onEnd(cancelled)
+		end
+	end
+	moveConn = UserInputService.InputChanged:Connect(function(i)
+		if touch then
+			if i == input then
+				onMove(i)
+			end
+		elseif i.UserInputType == Enum.UserInputType.MouseMovement then
+			onMove(i)
+		end
+	end)
+	endConn = UserInputService.InputEnded:Connect(function(i)
+		if touch then
+			if i == input then
+				finish(false)
+			end
+		elseif i.UserInputType == Enum.UserInputType.MouseButton1 then
+			finish(false)
+		end
+	end)
+	stateConn = input.Changed:Connect(function()
+		local state = input.UserInputState
+		if state == Enum.UserInputState.End then
+			finish(false)
+		elseif state == Enum.UserInputState.Cancel then
+			finish(true)
+		end
+	end)
+end
+
+-- Позиция объекта (AnchorPoint = 0,0) в координатах области: Scale * размер + Offset.
+local function guiPos(obj: GuiObject, area: Vector2): (number, number)
+	local p = obj.Position
+	return p.X.Scale * area.X + p.X.Offset, p.Y.Scale * area.Y + p.Y.Offset
+end
+
+local function clampInGui(obj: GuiObject, area: Vector2, x: number?, y: number?)
+	local px, py = guiPos(obj, area)
+	local s = obj.AbsoluteSize
+	obj.Position = UDim2.fromOffset(
+		math.clamp(x or px, 0, math.max(0, area.X - s.X)),
+		math.clamp(y or py, 0, math.max(0, area.Y - s.Y))
+	)
+end
+
+-- Две первые буквы названия (для плавающей кнопки модуля).
+local function abbr(name: string): string
+	local ok, cut = pcall(utf8.offset, name, 3)
+	if ok and cut then
+		return string.upper(string.sub(name, 1, cut - 1))
+	end
+	return string.upper(name)
 end
 
 -- Наведение на группу объектов. Родитель теряет MouseLeave, когда курсор заходит на дочернюю
 -- кнопку, из-за этого анимации «дёргались». Здесь состояние считается по всей группе и
 -- применяется один раз за кадр (task.defer), поэтому Enter/Leave одного кадра не мигают.
 local function bindHover(objects: { GuiObject }, callback: (boolean) -> ())
+	if not HOVER_OK then
+		return
+	end
 	local hovered = {}
 	local shown = false
 	local token = 0
@@ -309,21 +402,52 @@ end
 
 -- Иконки по умолчанию — текстовые глифы. Можно заменить на rbxassetid://...
 local Celestial = {}
+Celestial.Assets = {
+	NotifyInfo = "rbxassetid://121042277274063",
+	NotifySuccess = "rbxassetid://133903701251813",
+	NotifyError = "rbxassetid://97006717471368",
+	Logo = "rbxassetid://107544393799555",
+	Search = "rbxassetid://77792594034833",
+	CardSettings = "rbxassetid://70445818535737",
+	CardBind = "rbxassetid://99134701029849",
+	Config = "rbxassetid://120570869280945",
+	TabCombat = "rbxassetid://73997365991452",
+	TabMovement = "rbxassetid://78614805639512",
+	TabRender = "rbxassetid://132146349957456",
+	TabPlayer = "rbxassetid://109208978556420",
+	TabUtil = "rbxassetid://110673274561014",
+	ESP_Marker = "rbxassetid://98895692386605",
+	ESP_Glow = "rbxassetid://113811631285995",
+	ESP_TexGlow = "rbxassetid://131714557140415",
+	ESP_Bloom = "rbxassetid://118885016164507",
+	ESP_Friend = "rbxassetid://133903701251813",
+	ESP_Enemy = "rbxassetid://97006717471368",
+	JumpCircle_1 = "rbxassetid://114343244226042",
+	JumpCircle_2 = "rbxassetid://119275673746834",
+	JumpCircle_3 = "rbxassetid://117697645290292",
+	Arrow_1 = "rbxassetid://107466177907852",
+	Arrow_2 = "rbxassetid://73377822137093",
+}
+Celestial.ALL_ASSET_IDS = {}
+for _, assetId in pairs(Celestial.Assets) do
+	table.insert(Celestial.ALL_ASSET_IDS, assetId)
+end
+
 Celestial.Icons = {
-	Combat = "◎",
-	Movement = "➤",
-	Render = "◉",
-	Player = "☻",
-	Util = "⚒",
-	Configs = "▤",
+	Combat = Celestial.Assets.TabCombat,
+	Movement = Celestial.Assets.TabMovement,
+	Render = Celestial.Assets.TabRender,
+	Player = Celestial.Assets.TabPlayer,
+	Util = Celestial.Assets.TabUtil,
+	Configs = Celestial.Assets.Config,
 	Themes = "✿",
 	Gear = "⚙",
-	Bind = "📎",
+	Bind = Celestial.Assets.CardBind,
 }
 
 -- Нарисованные из примитивов иконки (не зависят от шрифта)
-local function drawMagnifier(parent: Instance)
-	local holder = create("Frame", { BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 8), Size = UDim2.fromOffset(20, 20), Parent = parent })
+local function drawMagnifier(parent: Instance, y: number?)
+	local holder = create("Frame", { BackgroundTransparency = 1, Position = UDim2.fromOffset(10, y or 8), Size = UDim2.fromOffset(20, 20), Parent = parent })
 	local ring = create("Frame", { BackgroundTransparency = 1, Size = UDim2.fromOffset(12, 12), Parent = holder })
 	corner(ring, 6)
 	create("UIStroke", { Thickness = 2, Color = WHITE, Parent = ring })
@@ -347,7 +471,7 @@ local function drawFolder(parent: Instance, color: Color3): any
 	return holder
 end
 
-local function drawPower(parent: Instance)
+local function drawPower(parent: Instance): any
 	local dark = rgb(14, 14, 14)
 	local disc = create("Frame", {
 		BackgroundColor3 = rgb(190, 190, 190),
@@ -375,7 +499,64 @@ local function drawPower(parent: Instance)
 		Size = UDim2.fromOffset(2, 8),
 		Parent = disc,
 	})
+	return disc
 end
+
+----------------------------------------------------------------------
+-- Метрики интерфейса: desktop = исходные размеры, mobile = под палец
+----------------------------------------------------------------------
+local METRICS = {
+	desktop = {
+		margin = 0, compactBelow = 0,
+		sidebarW = 202, sidebarCompactW = 202,
+		headerH = 72, logo = 52, logoX = 10, logoY = 10, logoLetter = 28, titleX = 72, titleSize = 22,
+		listY = 82, listBottom = 64, listSide = 10,
+		tabH = 44, tabIcon = 22, tabText = 16, tabIconX = 10, tabLabelX = 42,
+		sectionText = 11, sectionH = 16,
+		exitH = 36, exitText = 15, exitSide = 14, exitBottom = 46,
+		topH = 72, searchX = 12, searchY = 18, searchH = 34, searchText = 14, searchRight = 93, glyphY = 8,
+		barBtn = 30, barIcon = 20, barCY = 35, folderX = 61, gearX = 28, closeX = 0,
+		pageL = 14, pageR = 30, pageT = 12, pageB = 14, gapX = 14, gapY = 12, scrollBar = 2,
+		cardH = 62, cardMinW = 0, cardCols = 2, cardPad = 10, rowY = 6, rowH = 20, cardName = 16,
+		descY = 29, descH = 28, descText = 10,
+		iconBtn = 16, gearIcon = 15, bindIcon = 14, bindText = 10,
+		themeH = 66, themeGap = 11, themeMinW = 0, themeName = 12, themeNameH = 16,
+		themeHex = 9, themeHexH = 12, themeHexY1 = 30, themeHexY2 = 17,
+		panelW = 236, panelHead = 36, panelHeadText = 15, panelClose = 26, closeLine = 14, panelMaxH = 330,
+		optRow = 38, optText = 12, trackW = 38, trackH = 20, knob = 14,
+		sliderRow = 52, sliderLabelY = 6, sliderLabelH = 18, sliderTrackY = 36, sliderTrackH = 6,
+		sliderHitY = 28, sliderHitH = 22, thumb = 0,
+		ddH = 38, ddItem = 30, ddText = 13, ddLabel = 14,
+		btnText = 12, boxText = 13, capText = 12, statusText = 12, emptyText = 12,
+		toastEdge = 16, toastH = 58, toastTitle = 13, toastBodyY = 28, toastBodyH = 22, toastBody = 11,
+		pin = 52, opener = 52,
+	},
+	mobile = {
+		margin = 8, compactBelow = 560,
+		sidebarW = 170, sidebarCompactW = 62,
+		headerH = 60, logo = 44, logoX = 8, logoY = 8, logoLetter = 24, titleX = 60, titleSize = 19,
+		listY = 66, listBottom = 64, listSide = 8,
+		tabH = 46, tabIcon = 22, tabText = 16, tabIconX = 12, tabLabelX = 44,
+		sectionText = 12, sectionH = 18,
+		exitH = 44, exitText = 16, exitSide = 10, exitBottom = 54,
+		topH = 56, searchX = 10, searchY = 8, searchH = 40, searchText = 15, searchRight = 152, glyphY = 10,
+		barBtn = 44, barIcon = 24, barCY = 28, folderX = 122, gearX = 76, closeX = 30,
+		pageL = 10, pageR = 10, pageT = 10, pageB = 14, gapX = 10, gapY = 10, scrollBar = 3,
+		cardH = 80, cardMinW = 230, cardCols = 3, cardPad = 12, rowY = 4, rowH = 32, cardName = 17,
+		descY = 38, descH = 36, descText = 12,
+		iconBtn = 32, gearIcon = 18, bindIcon = 18, bindText = 12,
+		themeH = 76, themeGap = 10, themeMinW = 130, themeName = 14, themeNameH = 18,
+		themeHex = 11, themeHexH = 14, themeHexY1 = 36, themeHexY2 = 20,
+		panelW = 340, panelHead = 46, panelHeadText = 16, panelClose = 40, closeLine = 18, panelMaxH = 330,
+		optRow = 50, optText = 14, trackW = 50, trackH = 28, knob = 22,
+		sliderRow = 68, sliderLabelY = 8, sliderLabelH = 22, sliderTrackY = 46, sliderTrackH = 8,
+		sliderHitY = 32, sliderHitH = 36, thumb = 22,
+		ddH = 48, ddItem = 42, ddText = 15, ddLabel = 15,
+		btnText = 14, boxText = 15, capText = 13, statusText = 13, emptyText = 13,
+		toastEdge = 10, toastH = 68, toastTitle = 14, toastBodyY = 30, toastBodyH = 30, toastBody = 12,
+		pin = 52, opener = 52,
+	},
+}
 
 ----------------------------------------------------------------------
 -- Темы
@@ -573,33 +754,234 @@ end
 ----------------------------------------------------------------------
 -- Window: страницы, вкладки
 ----------------------------------------------------------------------
+----------------------------------------------------------------------
+-- Window: адаптация под телефон
+----------------------------------------------------------------------
+-- Область ScreenGui (с учётом системных отступов). Запасной вариант — вьюпорт камеры.
+function Window:_area(): Vector2
+	local s = self.Gui.AbsoluteSize
+	if s.X > 0 and s.Y > 0 then
+		return s
+	end
+	local cam = workspace.CurrentCamera
+	return cam and cam.ViewportSize or Vector2.new(800, 600)
+end
+
+-- Телефон: число колонок и ширина ячеек считаются от реальной ширины страницы.
+function Window:_applyGrid(sf: any)
+	local spec = self._grids[sf]
+	if not spec or not self.IsMobile then
+		return
+	end
+	local M = self.M
+	local avail = sf.AbsoluteSize.X - M.pageL - M.pageR
+	if avail <= 0 then
+		return
+	end
+	local cols = math.clamp(math.floor((avail + spec.gap) / (spec.minW + spec.gap)), 1, spec.maxCols)
+	local w = math.floor((avail - spec.gap * (cols - 1)) / cols)
+	spec.layout.CellSize = UDim2.fromOffset(w, spec.h)
+end
+
+function Window:_applyTabLayout(tab: any)
+	local M = self.M
+	local compact = (self._compact == true)
+	tab.Label.Visible = not compact
+	if compact then
+		tab.Icon.AnchorPoint = Vector2.new(0.5, 0.5)
+		tab.Icon.Position = UDim2.fromScale(0.5, 0.5)
+	else
+		tab.Icon.AnchorPoint = Vector2.new(0, 0.5)
+		tab.Icon.Position = UDim2.new(0, M.tabIconX, 0.5, 0)
+	end
+end
+
+-- Узкий экран (портрет): боковая панель сворачивается в колонку иконок.
+function Window:_applyLayout()
+	if not self.IsMobile then
+		return
+	end
+	local M = self.M
+	local w = math.min(self.Size.X, self:_area().X - 2 * M.margin)
+	local compact = (w < M.compactBelow)
+	if compact == self._compact then
+		return
+	end
+	self._compact = compact
+	local sw = compact and M.sidebarCompactW or M.sidebarW
+	self._sidebar.Size = UDim2.new(0, sw, 1, 0)
+	self._content.Position = UDim2.fromOffset(sw, 0)
+	self._content.Size = UDim2.new(1, -sw, 1, 0)
+	self._titleLabel.Visible = not compact
+	self._logoFrame.Position = compact and UDim2.new(0.5, -M.logo / 2, 0, M.logoY) or UDim2.fromOffset(M.logoX, M.logoY)
+	self._exitLabel.Visible = not compact
+	self._powerDisc.AnchorPoint = compact and Vector2.new(0.5, 0.5) or Vector2.new(0, 0.5)
+	self._powerDisc.Position = compact and UDim2.fromScale(0.5, 0.5) or UDim2.new(0, 0, 0.5, 0)
+	for _, sec in pairs(self._sections) do
+		sec.label.Visible = not compact
+	end
+	for _, tab in ipairs(self.Tabs) do
+		self:_applyTabLayout(tab)
+	end
+end
+
+-- Поворот экрана / смена размера: перерасклад всего, что зависит от области.
+function Window:_onResize()
+	self:_applyLayout()
+	for obj in pairs(self._floats) do
+		self:_place(obj)
+	end
+	for _, mod in ipairs(self.Modules) do
+		mod:_resizePanel()
+	end
+end
+
+-- Плавающая кнопка. Позиция хранится долями свободного места (fx, fy) и переживает поворот экрана.
+function Window:_place(obj: any)
+	local spec = self._floats[obj]
+	if not spec then
+		return
+	end
+	local area = self:_area()
+	local freeX = math.max(0, area.X - spec.w)
+	local freeY = math.max(0, area.Y - spec.h)
+	local x = spec.fx and spec.fx * freeX or math.max(0, freeX - spec.right)
+	local y = spec.fy and spec.fy * freeY or math.min(freeY, spec.top)
+	obj.Position = UDim2.fromOffset(math.floor(x + 0.5), math.floor(y + 0.5))
+end
+
+-- Касание = onTap, перетаскивание (> 8px) = перемещение. Работает одним пальцем, остальные игнорируются.
+function Window:_makeFloat(obj: any, spec: { [string]: any }, onTap: () -> ())
+	self._floats[obj] = spec
+	obj.AnchorPoint = Vector2.new(0, 0)
+	self:_place(obj)
+	obj.InputBegan:Connect(function(input)
+		if not isPress(input) then
+			return
+		end
+		local startX, startY = obj.Position.X.Offset, obj.Position.Y.Offset
+		local startInput = input.Position
+		local moved = false
+		trackDrag(input, function(i)
+			local d = i.Position - startInput
+			if not moved and d.Magnitude < 8 then
+				return
+			end
+			moved = true
+			local area = self:_area()
+			local freeX = math.max(0, area.X - spec.w)
+			local freeY = math.max(0, area.Y - spec.h)
+			local x = math.clamp(startX + d.X, 0, freeX)
+			local y = math.clamp(startY + d.Y, 0, freeY)
+			obj.Position = UDim2.fromOffset(x, y)
+			spec.fx = freeX > 0 and x / freeX or 0
+			spec.fy = freeY > 0 and y / freeY or 0
+		end, function(cancelled)
+			if not moved and not cancelled then
+				onTap()
+			end
+		end)
+	end)
+end
+
+-- Затемнение под панелью настроек (телефон): тап по нему закрывает панель.
+function Window:_syncBackdrop()
+	local bd = self._backdrop
+	if not bd then
+		return
+	end
+	local any = false
+	for _, mod in ipairs(self.Modules) do
+		if mod._panelShown then
+			any = true
+			break
+		end
+	end
+	self._bdShown = any
+	if any then
+		bd.Visible = true
+		tween(bd, 0.2, { BackgroundTransparency = 0.45 })
+	else
+		local t = tween(bd, 0.18, { BackgroundTransparency = 1 })
+		t.Completed:Once(function()
+			if not self._bdShown then
+				bd.Visible = false
+			end
+		end)
+	end
+end
+
+-- Экранная клавиатура закрывает пол-экрана: поднимаем поле ввода к верху страницы.
+function Window:_liftBox(box: any)
+	local page = box:FindFirstAncestorOfClass("ScrollingFrame")
+	local pad = page and self._pads[page]
+	if not page or not pad then
+		return
+	end
+	task.delay(0.3, function()
+		if not box.Parent or not box:IsFocused() then
+			return
+		end
+		local ok, kb = pcall(function()
+			return UserInputService.OnScreenKeyboardSize.Y
+		end)
+		pad.PaddingBottom = UDim.new(0, math.max(ok and kb or 0, 200))
+		task.defer(function()
+			if not box.Parent then
+				return
+			end
+			local dy = box.AbsolutePosition.Y - page.AbsolutePosition.Y - 12
+			page.CanvasPosition = Vector2.new(0, math.max(0, page.CanvasPosition.Y + dy))
+		end)
+	end)
+end
+
+function Window:_dropBox(box: any)
+	local page = box:FindFirstAncestorOfClass("ScrollingFrame")
+	local pad = page and self._pads[page]
+	if pad then
+		pad.PaddingBottom = UDim.new(0, self.M.pageB)
+	end
+end
+
+----------------------------------------------------------------------
+-- Window: страницы, вкладки
+----------------------------------------------------------------------
 function Window:_newScroll(kind: string): any
+	local M = self.M
 	local sf = create("ScrollingFrame", {
 		BackgroundTransparency = 1,
 		BorderSizePixel = 0,
 		Size = UDim2.fromScale(1, 1),
 		CanvasSize = UDim2.new(),
 		AutomaticCanvasSize = Enum.AutomaticSize.Y,
-		ScrollBarThickness = 2,
+		ScrollBarThickness = M.scrollBar,
 		ScrollingDirection = Enum.ScrollingDirection.Y,
 		Visible = false,
 		Parent = self._pages,
 	})
 	self:_themeProp(sf, "ScrollBarImageColor3", "Stroke")
-	create("UIPadding", {
-		PaddingLeft = UDim.new(0, 14),
-		PaddingRight = UDim.new(0, 30),
-		PaddingTop = UDim.new(0, 12),
-		PaddingBottom = UDim.new(0, 14),
+	self._pads[sf] = create("UIPadding", {
+		PaddingLeft = UDim.new(0, M.pageL),
+		PaddingRight = UDim.new(0, M.pageR),
+		PaddingTop = UDim.new(0, M.pageT),
+		PaddingBottom = UDim.new(0, M.pageB),
 		Parent = sf,
 	})
 	if kind == "grid" then
-		create("UIGridLayout", {
-			CellSize = UDim2.fromOffset(self._cellW, 62),
-			CellPadding = UDim2.fromOffset(14, 12),
+		local layout = create("UIGridLayout", {
+			CellSize = UDim2.fromOffset(self._cellW, M.cardH),
+			CellPadding = UDim2.fromOffset(M.gapX, M.gapY),
 			SortOrder = Enum.SortOrder.LayoutOrder,
 			Parent = sf,
 		})
+		self._grids[sf] = { layout = layout, minW = M.cardMinW, h = M.cardH, gap = M.gapX, maxCols = M.cardCols }
+		if self.IsMobile then
+			sf:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+				self:_applyGrid(sf)
+			end)
+			self:_applyGrid(sf)
+		end
 	else
 		create("UIListLayout", {
 			Padding = UDim.new(0, 10),
@@ -617,6 +999,7 @@ function Window:_show(page: any)
 		p.Visible = (p == page)
 	end
 	self._activePage = page
+	self:_applyGrid(page)
 	if changed then
 		page.Position = UDim2.fromOffset(0, 14)
 		tween(page, 0.28, { Position = UDim2.fromOffset(0, 0) }, Enum.EasingStyle.Quint)
@@ -644,6 +1027,7 @@ function Window:_section(name: string): any
 	if sec then
 		return sec
 	end
+	local M = self.M
 	self._sectionCount += 1
 	sec = { index = self._sectionCount, count = 0 }
 	self._sections[name] = sec
@@ -657,15 +1041,18 @@ function Window:_section(name: string): any
 	end
 	local lbl = self:_label(self._list, {
 		Text = name,
-		TextSize = 11,
-		Size = UDim2.new(1, 0, 0, 16),
+		TextSize = M.sectionText,
+		Size = UDim2.new(1, 0, 0, M.sectionH),
 		LayoutOrder = sec.index * 1000,
 	}, "Muted")
 	create("UIPadding", { PaddingLeft = UDim.new(0, 2), Parent = lbl })
+	sec.label = lbl
+	lbl.Visible = not (self._compact == true)
 	return sec
 end
 
 function Window:_addTab(name: string, icon: string?, sectionName: string, kind: string, builtin: boolean): any
+	local M = self.M
 	local sec = self:_section(sectionName)
 	sec.count += 1
 
@@ -678,25 +1065,25 @@ function Window:_addTab(name: string, icon: string?, sectionName: string, kind: 
 		BorderSizePixel = 0,
 		BackgroundColor3 = WHITE,
 		BackgroundTransparency = 1,
-		Size = UDim2.new(1, 0, 0, 44),
+		Size = UDim2.new(1, 0, 0, M.tabH),
 		LayoutOrder = sec.index * 1000 + sec.count,
 		Parent = self._list,
 	})
 	corner(btn, 8)
 	self:_gradient(btn, 0)
 
-	local iconInst = makeIcon(btn, icon or Celestial.Icons[name] or "●", 22, {
+	local iconInst = makeIcon(btn, icon or Celestial.Icons[name] or "●", M.tabIcon, {
 		AnchorPoint = Vector2.new(0, 0.5),
-		Position = UDim2.new(0, 10, 0.5, 0),
+		Position = UDim2.new(0, M.tabIconX, 0.5, 0),
 	})
 	local lbl = create("TextLabel", {
 		BackgroundTransparency = 1,
 		Text = name,
 		Font = FONT_BOLD,
-		TextSize = 16,
+		TextSize = M.tabText,
 		TextXAlignment = Enum.TextXAlignment.Left,
-		Position = UDim2.fromOffset(42, 0),
-		Size = UDim2.new(1, -42, 1, 0),
+		Position = UDim2.fromOffset(M.tabLabelX, 0),
+		Size = UDim2.new(1, -M.tabLabelX, 1, 0),
 		Parent = btn,
 	})
 
@@ -714,6 +1101,9 @@ function Window:_addTab(name: string, icon: string?, sectionName: string, kind: 
 	end)
 
 	table.insert(self.Tabs, tab)
+	if self.IsMobile then
+		self:_applyTabLayout(tab)
+	end
 	if not self.CurrentTab and not builtin then
 		self:_selectTab(tab)
 	else
@@ -733,7 +1123,7 @@ function Window:_refreshTab(t: any, animate: boolean)
 	local hover = (t._hover == true)
 	local color = active and theme.Text or (hover and theme.SubText or theme.Muted)
 	local bg = active and 0 or (hover and 0.9 or 1)
-	local pos = UDim2.fromOffset(active and 46 or (hover and 44 or 42), 0)
+	local pos = UDim2.fromOffset(self.M.tabLabelX + (active and 4 or (hover and 2 or 0)), 0)
 	if animate then
 		tween(t.Button, 0.2, { BackgroundTransparency = bg })
 		tween(t.Label, 0.2, { TextColor3 = color, Position = pos })
@@ -800,7 +1190,7 @@ function Window:_makeCard(parent: Instance, order: number)
 		Text = "",
 		AutoButtonColor = false,
 		BorderSizePixel = 0,
-		Size = UDim2.fromOffset(self._cellW, 62),
+		Size = UDim2.fromOffset(self._cellW, self.M.cardH),
 		LayoutOrder = order,
 		Parent = parent,
 	})
@@ -846,14 +1236,13 @@ function Window:_row(parent: Instance, height: number, order: number, clickable:
 		stroke.Transparency = 1
 	end
 	if clickable then
-		row.MouseEnter:Connect(function()
+		onHover(row, function()
 			if flat then
 				tween(stroke, 0.15, { Transparency = 0.55 })
 			else
 				tween(stroke, 0.15, { Color = rgb(78, 78, 78) })
 			end
-		end)
-		row.MouseLeave:Connect(function()
+		end, function()
 			if flat then
 				tween(stroke, 0.15, { Transparency = 1 })
 			else
@@ -868,7 +1257,7 @@ function Window:_button(parent: Instance, text: string, pos: UDim2, anchor: Vect
 	local btn = create("TextButton", {
 		Text = text,
 		Font = FONT_BOLD,
-		TextSize = 12,
+		TextSize = self.M.btnText,
 		TextColor3 = WHITE,
 		AutoButtonColor = false,
 		BorderSizePixel = 0,
@@ -903,7 +1292,7 @@ function Window:_textBox(parent: Instance, placeholder: string, pos: UDim2, size
 		PlaceholderColor3 = rgb(140, 140, 140),
 		TextColor3 = WHITE,
 		Font = FONT_BOLD,
-		TextSize = 13,
+		TextSize = self.M.boxText,
 		ClearTextOnFocus = false,
 		TextXAlignment = Enum.TextXAlignment.Left,
 		BorderSizePixel = 0,
@@ -914,6 +1303,14 @@ function Window:_textBox(parent: Instance, placeholder: string, pos: UDim2, size
 	corner(box, 6)
 	self:_themeProp(box, "BackgroundColor3", "Background")
 	create("UIPadding", { PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10), Parent = box })
+	if self.IsMobile then
+		box.Focused:Connect(function()
+			self:_liftBox(box)
+		end)
+		box.FocusLost:Connect(function()
+			self:_dropBox(box)
+		end)
+	end
 	return box
 end
 
@@ -923,6 +1320,8 @@ end
 function Window:_createModule(tab: any, cfg: ModuleConfig): any
 	assert(type(cfg) == "table" and type(cfg.Name) == "string" and cfg.Name ~= "", "AddModule: cfg.Name (string) required")
 
+	local M = self.M
+	local mobile = self.IsMobile
 	self._moduleCounter += 1
 	local order = self._moduleCounter
 
@@ -932,6 +1331,7 @@ function Window:_createModule(tab: any, cfg: ModuleConfig): any
 		Name = cfg.Name,
 		Description = type(cfg.Description) == "string" and cfg.Description or "",
 		Enabled = false,
+		Pinned = false,
 		Bind = cfg.Bind,
 		Callback = cfg.Callback,
 		Options = {},
@@ -942,11 +1342,11 @@ function Window:_createModule(tab: any, cfg: ModuleConfig): any
 	card.Name = cfg.Name
 	local fillGradient = self:_gradient(fill, (order % 2 == 0) and 195 or 15)
 
-	-- верхняя строка: имя + шестерёнка + бинд
+	-- верхняя строка: имя + шестерёнка + бинд (на телефоне бинд = «закрепить»)
 	local row = create("Frame", {
 		BackgroundTransparency = 1,
-		Position = UDim2.fromOffset(10, 6),
-		Size = UDim2.new(1, -20, 0, 20),
+		Position = UDim2.fromOffset(M.cardPad, M.rowY),
+		Size = UDim2.new(1, -2 * M.cardPad, 0, M.rowH),
 		Parent = card,
 	})
 	create("UIListLayout", {
@@ -959,9 +1359,9 @@ function Window:_createModule(tab: any, cfg: ModuleConfig): any
 
 	self:_label(row, {
 		Text = cfg.Name,
-		TextSize = 16,
+		TextSize = M.cardName,
 		AutomaticSize = Enum.AutomaticSize.X,
-		Size = UDim2.fromOffset(0, 20),
+		Size = UDim2.fromOffset(0, M.rowH),
 		LayoutOrder = 1,
 	})
 
@@ -970,12 +1370,12 @@ function Window:_createModule(tab: any, cfg: ModuleConfig): any
 		Text = "",
 		AutoButtonColor = false,
 		BackgroundTransparency = 1,
-		Size = UDim2.fromOffset(16, 16),
+		Size = UDim2.fromOffset(M.iconBtn, M.iconBtn),
 		LayoutOrder = 2,
 		Visible = false,
 		Parent = row,
 	})
-	local gearIcon = makeIcon(gear, Celestial.Icons.Gear, 15, {
+	local gearIcon = makeIcon(gear, Celestial.Icons.Gear, M.gearIcon, {
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.fromScale(0.5, 0.5),
 	})
@@ -988,23 +1388,24 @@ function Window:_createModule(tab: any, cfg: ModuleConfig): any
 		Text = "",
 		AutoButtonColor = false,
 		BackgroundTransparency = 1,
-		Size = UDim2.fromOffset(16, 16),
+		Size = UDim2.fromOffset(M.iconBtn, M.iconBtn),
 		LayoutOrder = 3,
 		Parent = row,
 	})
-	local clipIcon = makeIcon(clip, Celestial.Icons.Bind, 14, {
+	local clipIcon = makeIcon(clip, Celestial.Icons.Bind, M.bindIcon, {
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.fromScale(0.5, 0.5),
 	})
 	self:_bind(function(theme)
-		setIconColor(clipIcon, theme.Text)
+		setIconColor(clipIcon, (mod.Pinned == true) and theme.Accent or theme.Text)
+		mod:_refreshPin(false)
 	end)
 
 	local bindLabel = self:_label(row, {
 		Text = "",
-		TextSize = 10,
+		TextSize = M.bindText,
 		AutomaticSize = Enum.AutomaticSize.X,
-		Size = UDim2.fromOffset(0, 16),
+		Size = UDim2.fromOffset(0, M.iconBtn),
 		LayoutOrder = 4,
 		Visible = false,
 	}, "SubText")
@@ -1012,9 +1413,9 @@ function Window:_createModule(tab: any, cfg: ModuleConfig): any
 	self:_label(card, {
 		Text = mod.Description,
 		Font = FONT_MED,
-		TextSize = 10,
-		Position = UDim2.fromOffset(10, 29),
-		Size = UDim2.new(1, -20, 0, 28),
+		TextSize = M.descText,
+		Position = UDim2.fromOffset(M.cardPad, M.descY),
+		Size = UDim2.new(1, -2 * M.cardPad, 0, M.descH),
 		TextWrapped = true,
 		TextYAlignment = Enum.TextYAlignment.Top,
 		TextTruncate = Enum.TextTruncate.AtEnd,
@@ -1025,6 +1426,7 @@ function Window:_createModule(tab: any, cfg: ModuleConfig): any
 	mod.Stroke = stroke
 	mod.Gear = gear
 	mod.GearIcon = gearIcon
+	mod.ClipIcon = clipIcon
 	mod.BindLabel = bindLabel
 	mod.FillGradient = fillGradient
 
@@ -1034,16 +1436,19 @@ function Window:_createModule(tab: any, cfg: ModuleConfig): any
 	gear.MouseButton1Click:Connect(function()
 		mod:SetSettingsOpen(not (mod._panelOpen == true))
 	end)
-	gear.MouseEnter:Connect(function()
+	onHover(gear, function()
 		mod._gearHover = true
 		mod:_updateGear()
-	end)
-	gear.MouseLeave:Connect(function()
+	end, function()
 		mod._gearHover = false
 		mod:_updateGear()
 	end)
 	clip.MouseButton1Click:Connect(function()
-		mod:_beginBind()
+		if mobile then
+			mod:SetPinned(not mod.Pinned)
+		else
+			mod:_beginBind()
+		end
 	end)
 	bindHover({ card, gear, clip }, function(hover)
 		mod._hover = hover
@@ -1060,6 +1465,9 @@ function Window:_createModule(tab: any, cfg: ModuleConfig): any
 		if mod.Callback then
 			task.defer(mod.Callback, true)
 		end
+	end
+	if cfg.Pinned == true then
+		mod:SetPinned(true)
 	end
 	return mod
 end
@@ -1078,6 +1486,7 @@ function Module:_refresh(animate: boolean)
 		self.Stroke.Transparency = strokeT
 		self.Stroke.Color = strokeC
 	end
+	self:_refreshPin(animate)
 end
 
 function Module:SetEnabled(state: boolean, silent: boolean?)
@@ -1087,6 +1496,7 @@ function Module:SetEnabled(state: boolean, silent: boolean?)
 	end
 	self.Enabled = state
 	self:_refresh(true)
+	if self.Window.HUD then self.Window.HUD:RefreshModules() end
 	if self.Callback and not silent then
 		task.spawn(self.Callback, state)
 	end
@@ -1098,7 +1508,9 @@ end
 
 function Module:SetBind(key: Enum.KeyCode?)
 	self.Bind = key
-	if key then
+	if self.Window.HUD then self.Window.HUD:RefreshModules() end
+	-- на телефоне клавиатуры нет: подпись бинда не показываем
+	if key and not self.Window.IsMobile then
 		self.BindLabel.Text = "[" .. key.Name .. "]"
 		self.BindLabel.Visible = true
 	else
@@ -1114,6 +1526,116 @@ function Module:_beginBind()
 	self.BindLabel.Visible = true
 end
 
+-- Телефон: клавиш нет, поэтому «бинд» = плавающая кнопка, переключающая модуль одним касанием.
+function Module:SetPinned(state: boolean)
+	local win = self.Window
+	if not win.IsMobile then
+		return
+	end
+	state = (state == true)
+	if (self.Pinned == true) == state then
+		return
+	end
+	self.Pinned = state
+	if self.ClipIcon then
+		setIconColor(self.ClipIcon, state and win.Theme.Accent or win.Theme.Text)
+	end
+	if state then
+		self:_makePin()
+	elseif self._pinBtn then
+		win._floats[self._pinBtn] = nil
+		win._pinSlots[self._pinSlot] = nil
+		self._pinBtn:Destroy()
+		self._pinBtn = nil
+		self._pinStroke = nil
+	end
+end
+
+function Module:_makePin()
+	local win = self.Window
+	local M = win.M
+	local slot = 1
+	while win._pinSlots[slot] do
+		slot += 1
+	end
+	win._pinSlots[slot] = self
+	self._pinSlot = slot
+
+	-- колонка под кнопкой-открывалкой; не помещается по высоте -> следующая колонка левее
+	local step = M.pin + 8
+	local top0 = 12 + M.opener + 8
+	local perCol = math.max(1, math.floor((win:_area().Y - top0 - 12) / step))
+	local col = math.floor((slot - 1) / perCol)
+	local line = (slot - 1) % perCol
+
+	local btn = create("TextButton", {
+		Name = "Pin_" .. self.Name,
+		Text = abbr(self.Name),
+		Font = FONT_BOLD,
+		TextSize = 15,
+		AutoButtonColor = false,
+		BorderSizePixel = 0,
+		BackgroundColor3 = win.Theme.Background,
+		Size = UDim2.fromOffset(M.pin, M.pin),
+		ZIndex = 2,
+		Visible = not win._visible,
+		Parent = win.Gui,
+	})
+	corner(btn, M.pin / 2)
+	self._pinStroke = create("UIStroke", {
+		Thickness = 2,
+		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+		Parent = btn,
+	})
+	self._pinBtn = btn
+	win:_makeFloat(btn, {
+		w = M.pin,
+		h = M.pin,
+		right = 12 + col * step,
+		top = top0 + line * step,
+	}, function()
+		self:Toggle()
+	end)
+	self:_refreshPin(false)
+end
+
+function Module:_refreshPin(animate: boolean)
+	local btn = self._pinBtn
+	if not btn then
+		return
+	end
+	local th = self.Window.Theme
+	local on = self.Enabled
+	local bg = on and th.Accent or th.Background
+	local tc = on and WHITE or th.SubText
+	local sc = on and WHITE or th.Stroke
+	if animate then
+		tween(btn, 0.15, { BackgroundColor3 = bg, TextColor3 = tc })
+		tween(self._pinStroke, 0.15, { Color = sc })
+	else
+		btn.BackgroundColor3 = bg
+		btn.TextColor3 = tc
+		self._pinStroke.Color = sc
+	end
+end
+
+-- Высота панели настроек по содержимому. Телефон: не выше экрана.
+function Module:_resizePanel()
+	local panel, layout = self.Panel, self._panelLayout
+	if not panel or not layout then
+		return
+	end
+	local win = self.Window
+	local M = win.M
+	local h = layout.AbsoluteContentSize.Y + M.panelHead + 22
+	if win.IsMobile then
+		h = math.clamp(h, 110, math.max(160, win:_area().Y - 2 * M.margin))
+		panel.Size = UDim2.new(1, -2 * M.margin, 0, h)
+	else
+		panel.Size = UDim2.fromOffset(M.panelW, math.clamp(h, 110, M.panelMaxH))
+	end
+end
+
 function Module:_nextOrder(): number
 	self._optOrder += 1
 	return self._optOrder
@@ -1124,27 +1646,35 @@ function Module:_ensureSettings(): any
 		return self.SettingsBody
 	end
 	local win = self.Window
-	local PW = 236
+	local M = win.M
+	local mobile = win.IsMobile
+	local PW = M.panelW
 
 	local panel = create("CanvasGroup", {
 		Name = "Settings_" .. self.Name,
 		BorderSizePixel = 0,
-		Size = UDim2.fromOffset(PW, 140),
+		Size = mobile and UDim2.new(1, -2 * M.margin, 0, 140) or UDim2.fromOffset(PW, 140),
 		GroupTransparency = 1,
 		Visible = false,
 		Parent = win.Gui,
 	})
 	corner(panel, 12)
+	if mobile then
+		-- по центру экрана; ширина = экран минус поля, но не больше PW
+		panel.AnchorPoint = Vector2.new(0.5, 0.5)
+		panel.Position = UDim2.fromScale(0.5, 0.5)
+		create("UISizeConstraint", { MaxSize = Vector2.new(PW, math.huge), Parent = panel })
+	end
 	win:_themeProp(panel, "BackgroundColor3", "Background")
 	local pStroke = create("UIStroke", { Thickness = 1, Transparency = 0.4, Parent = panel })
 	win:_themeProp(pStroke, "Color", "Stroke")
-	local pScale = create("UIScale", { Scale = win._baseScale * 0.92, Parent = panel })
+	local pScale = create("UIScale", { Scale = win._baseScale * (mobile and 1 or 0.92), Parent = panel })
 
 	-- шапка: шестерёнка | название | крестик
 	local header = create("Frame", {
 		BorderSizePixel = 0,
 		BackgroundColor3 = WHITE,
-		Size = UDim2.new(1, 0, 0, 36),
+		Size = UDim2.new(1, 0, 0, M.panelHead),
 		Parent = panel,
 	})
 	win:_gradient(header, 0)
@@ -1152,12 +1682,12 @@ function Module:_ensureSettings(): any
 		BackgroundTransparency = 1,
 		Text = self.Name,
 		Font = FONT_BOLD,
-		TextSize = 15,
+		TextSize = M.panelHeadText,
 		TextColor3 = WHITE,
 		TextStrokeTransparency = 0.85,
 		TextTruncate = Enum.TextTruncate.AtEnd,
 		Position = UDim2.fromOffset(40, 0),
-		Size = UDim2.new(1, -80, 1, 0),
+		Size = UDim2.new(1, -(40 + M.panelClose + 14), 1, 0),
 		Parent = header,
 	})
 	local headIcon = makeIcon(header, Celestial.Icons.Gear, 15, {
@@ -1172,7 +1702,7 @@ function Module:_ensureSettings(): any
 		BackgroundTransparency = 1,
 		AnchorPoint = Vector2.new(1, 0.5),
 		Position = UDim2.new(1, -8, 0.5, 0),
-		Size = UDim2.fromOffset(26, 26),
+		Size = UDim2.fromOffset(M.panelClose, M.panelClose),
 		Parent = header,
 	})
 	for _, rot in ipairs({ 45, -45 }) do
@@ -1181,15 +1711,14 @@ function Module:_ensureSettings(): any
 			BorderSizePixel = 0,
 			AnchorPoint = Vector2.new(0.5, 0.5),
 			Position = UDim2.fromScale(0.5, 0.5),
-			Size = UDim2.fromOffset(14, 2),
+			Size = UDim2.fromOffset(M.closeLine, 2),
 			Rotation = rot,
 			Parent = closeBtn,
 		})
 	end
-	closeBtn.MouseEnter:Connect(function()
+	onHover(closeBtn, function()
 		tween(closeBtn, 0.2, { Rotation = 90 }, Enum.EasingStyle.Quint)
-	end)
-	closeBtn.MouseLeave:Connect(function()
+	end, function()
 		tween(closeBtn, 0.2, { Rotation = 0 }, Enum.EasingStyle.Quint)
 	end)
 	closeBtn.MouseButton1Click:Connect(function()
@@ -1207,11 +1736,11 @@ function Module:_ensureSettings(): any
 	local body = create("ScrollingFrame", {
 		BackgroundTransparency = 1,
 		BorderSizePixel = 0,
-		Position = UDim2.fromOffset(0, 36),
-		Size = UDim2.new(1, 0, 1, -36),
+		Position = UDim2.fromOffset(0, M.panelHead),
+		Size = UDim2.new(1, 0, 1, -M.panelHead),
 		CanvasSize = UDim2.new(),
 		AutomaticCanvasSize = Enum.AutomaticSize.Y,
-		ScrollBarThickness = 3,
+		ScrollBarThickness = M.scrollBar + 1,
 		ScrollingDirection = Enum.ScrollingDirection.Y,
 		Parent = panel,
 	})
@@ -1229,9 +1758,9 @@ function Module:_ensureSettings(): any
 		SortOrder = Enum.SortOrder.LayoutOrder,
 		Parent = body,
 	})
+	self._panelLayout = layout
 	layout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
-		local h = layout.AbsoluteContentSize.Y + 36 + 22
-		panel.Size = UDim2.fromOffset(PW, math.clamp(h, 110, 330))
+		self:_resizePanel()
 	end)
 
 	self.Panel = panel
@@ -1264,6 +1793,14 @@ function Module:SetSettingsOpen(state: boolean)
 	if (self._panelOpen == true) == state then
 		return
 	end
+	if state and self.Window.IsMobile then
+		-- на телефоне панель одна: остальные закрываем
+		for _, other in ipairs(self.Window.Modules) do
+			if other ~= self and other._panelOpen then
+				other:SetSettingsOpen(false)
+			end
+		end
+	end
 	self._panelOpen = state
 	self._gearOpen = state
 	self:_updateGear()
@@ -1281,6 +1818,7 @@ function Module:_applyPanel()
 		return
 	end
 	local win = self.Window
+	local mobile = win.IsMobile
 	local want = (self._panelOpen == true) and win._visible
 	if want == (self._panelShown == true) then
 		return
@@ -1288,7 +1826,9 @@ function Module:_applyPanel()
 	self._panelShown = want
 	local scale = self._panelScale
 	if want then
-		if not self._panelPlaced then
+		if mobile then
+			self:_resizePanel()
+		elseif not self._panelPlaced then
 			self._panelPlaced = true
 			local mp = win.Main.AbsolutePosition
 			local ms = win.Main.AbsoluteSize
@@ -1301,15 +1841,22 @@ function Module:_applyPanel()
 		panel.Visible = true
 		win:_raisePanel(panel)
 		tween(panel, 0.25, { GroupTransparency = 0 })
-		tween(scale, 0.3, { Scale = win._baseScale }, Enum.EasingStyle.Quint)
+		if not mobile then
+			tween(scale, 0.3, { Scale = win._baseScale }, Enum.EasingStyle.Quint)
+		end
 	else
 		local t = tween(panel, 0.18, { GroupTransparency = 1 })
-		tween(scale, 0.18, { Scale = win._baseScale * 0.92 })
+		if not mobile then
+			tween(scale, 0.18, { Scale = win._baseScale * 0.92 })
+		end
 		t.Completed:Once(function()
 			if not self._panelShown then
 				panel.Visible = false
 			end
 		end)
+	end
+	if mobile then
+		win:_syncBackdrop()
 	end
 end
 
@@ -1336,39 +1883,40 @@ end
 function Module:AddToggle(cfg: { Name: string, Default: boolean?, Callback: ((boolean) -> ())? }): any
 	assert(type(cfg) == "table" and type(cfg.Name) == "string", "AddToggle: Name (string) required")
 	local win = self.Window
+	local M = win.M
 	local page = self:_ensureSettings()
 
 	local opt = { Name = cfg.Name, Type = "toggle", Value = (cfg.Default == true), Callback = cfg.Callback }
-	local row = win:_row(page, 38, self:_nextOrder(), true)
+	local row = win:_row(page, M.optRow, self:_nextOrder(), true)
 	win:_label(row, {
 		Text = cfg.Name,
-		TextSize = 12,
+		TextSize = M.optText,
 		TextWrapped = true,
 		Position = UDim2.fromOffset(2, 0),
-		Size = UDim2.new(1, -52, 1, 0),
+		Size = UDim2.new(1, -(M.trackW + 14), 1, 0),
 	})
 	local track = create("Frame", {
 		BorderSizePixel = 0,
 		AnchorPoint = Vector2.new(1, 0.5),
 		Position = UDim2.new(1, -2, 0.5, 0),
-		Size = UDim2.fromOffset(38, 20),
+		Size = UDim2.fromOffset(M.trackW, M.trackH),
 		Parent = row,
 	})
-	corner(track, 10)
+	corner(track, M.trackH / 2)
 	local knob = create("Frame", {
 		BorderSizePixel = 0,
 		BackgroundColor3 = WHITE,
 		AnchorPoint = Vector2.new(0, 0.5),
 		Position = UDim2.new(0, 3, 0.5, 0),
-		Size = UDim2.fromOffset(14, 14),
+		Size = UDim2.fromOffset(M.knob, M.knob),
 		Parent = track,
 	})
-	corner(knob, 7)
+	corner(knob, M.knob / 2)
 
 	local function render(animate: boolean)
 		local on = opt.Value
 		local color = on and win.Theme.Accent or rgb(48, 48, 48)
-		local pos = on and UDim2.new(1, -17, 0.5, 0) or UDim2.new(0, 3, 0.5, 0)
+		local pos = on and UDim2.new(1, -(M.knob + 3), 0.5, 0) or UDim2.new(0, 3, 0.5, 0)
 		if animate then
 			tween(track, 0.15, { BackgroundColor3 = color })
 			tween(knob, 0.15, { Position = pos })
@@ -1404,6 +1952,7 @@ end
 function Module:AddSlider(cfg: { Name: string, Min: number?, Max: number?, Default: number?, Step: number?, Suffix: string?, Callback: ((number) -> ())? }): any
 	assert(type(cfg) == "table" and type(cfg.Name) == "string", "AddSlider: Name (string) required")
 	local win = self.Window
+	local M = win.M
 	local page = self:_ensureSettings()
 
 	local min = cfg.Min or 0
@@ -1428,41 +1977,57 @@ function Module:AddSlider(cfg: { Name: string, Min: number?, Max: number?, Defau
 	end
 
 	local opt = { Name = cfg.Name, Type = "slider", Value = snap(cfg.Default or min), Callback = cfg.Callback }
-	local row = win:_row(page, 52, self:_nextOrder(), false)
+	local row = win:_row(page, M.sliderRow, self:_nextOrder(), false)
 	win:_label(row, {
 		Text = cfg.Name,
-		TextSize = 12,
-		Position = UDim2.fromOffset(2, 6),
-		Size = UDim2.new(0.6, -2, 0, 18),
+		TextSize = M.optText,
+		Position = UDim2.fromOffset(2, M.sliderLabelY),
+		Size = UDim2.new(0.6, -2, 0, M.sliderLabelH),
 	})
 	local valueLbl = win:_label(row, {
 		Text = "",
 		TextXAlignment = Enum.TextXAlignment.Right,
-		TextSize = 12,
-		Position = UDim2.new(0.6, 0, 0, 6),
-		Size = UDim2.new(0.4, -2, 0, 18),
+		TextSize = M.optText,
+		Position = UDim2.new(0.6, 0, 0, M.sliderLabelY),
+		Size = UDim2.new(0.4, -2, 0, M.sliderLabelH),
 	}, "SubText")
 
 	local track = create("Frame", {
 		BorderSizePixel = 0,
 		BackgroundColor3 = rgb(40, 40, 40),
-		Position = UDim2.fromOffset(2, 36),
-		Size = UDim2.new(1, -4, 0, 6),
+		Position = UDim2.fromOffset(2, M.sliderTrackY),
+		Size = UDim2.new(1, -4, 0, M.sliderTrackH),
 		Parent = row,
 	})
-	corner(track, 3)
+	corner(track, M.sliderTrackH / 2)
 	local fillBar = create("Frame", {
 		BorderSizePixel = 0,
 		BackgroundColor3 = WHITE,
 		Size = UDim2.fromScale(0, 1),
 		Parent = track,
 	})
-	corner(fillBar, 3)
+	corner(fillBar, M.sliderTrackH / 2)
 	win:_gradient(fillBar, 0)
+	-- на телефоне — ползунок-«ручка», за которую удобно тянуть пальцем
+	local thumb
+	if M.thumb > 0 then
+		thumb = create("Frame", {
+			BorderSizePixel = 0,
+			BackgroundColor3 = WHITE,
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Size = UDim2.fromOffset(M.thumb, M.thumb),
+			ZIndex = 2,
+			Parent = track,
+		})
+		corner(thumb, M.thumb / 2)
+	end
 
 	local function render()
 		local alpha = (opt.Value - min) / (max - min)
 		fillBar.Size = UDim2.fromScale(alpha, 1)
+		if thumb then
+			thumb.Position = UDim2.new(alpha, 0, 0.5, 0)
+		end
 		valueLbl.Text = format(opt.Value)
 	end
 	render()
@@ -1482,8 +2047,8 @@ function Module:AddSlider(cfg: { Name: string, Min: number?, Max: number?, Defau
 
 	local hit = create("Frame", {
 		BackgroundTransparency = 1,
-		Position = UDim2.fromOffset(2, 28),
-		Size = UDim2.new(1, -4, 0, 22),
+		Position = UDim2.fromOffset(2, M.sliderHitY),
+		Size = UDim2.new(1, -4, 0, M.sliderHitH),
 		Parent = row,
 	})
 	hit.InputBegan:Connect(function(input)
@@ -1498,17 +2063,17 @@ function Module:AddSlider(cfg: { Name: string, Min: number?, Max: number?, Defau
 			local alpha = math.clamp((x - track.AbsolutePosition.X) / width, 0, 1)
 			opt:Set(min + alpha * (max - min))
 		end
+		-- пока тянем ползунок, панель не должна прокручиваться
+		local scroller = hit:FindFirstAncestorOfClass("ScrollingFrame")
+		if scroller then
+			scroller.ScrollingEnabled = false
+		end
 		update(input.Position.X)
-		local moveConn, endConn
-		moveConn = UserInputService.InputChanged:Connect(function(i)
-			if isMove(i) then
-				update(i.Position.X)
-			end
-		end)
-		endConn = UserInputService.InputEnded:Connect(function(i)
-			if isPress(i) then
-				moveConn:Disconnect()
-				endConn:Disconnect()
+		trackDrag(input, function(i)
+			update(i.Position.X)
+		end, function()
+			if scroller then
+				scroller.ScrollingEnabled = true
 			end
 		end)
 	end)
@@ -1521,6 +2086,7 @@ function Module:AddDropdown(cfg: { Name: string, Options: { string }, Default: s
 	assert(type(cfg) == "table" and type(cfg.Name) == "string", "AddDropdown: Name (string) required")
 	assert(type(cfg.Options) == "table" and #cfg.Options > 0, "AddDropdown: Options must be a non-empty array")
 	local win = self.Window
+	local M = win.M
 	local page = self:_ensureSettings()
 
 	local opt = { Name = cfg.Name, Type = "dropdown", Options = cfg.Options, Callback = cfg.Callback }
@@ -1530,7 +2096,7 @@ function Module:AddDropdown(cfg: { Name: string, Options: { string }, Default: s
 		BorderSizePixel = 0,
 		ClipsDescendants = true,
 		AutomaticSize = Enum.AutomaticSize.Y,
-		Size = UDim2.new(1, 0, 0, 38),
+		Size = UDim2.new(1, 0, 0, M.ddH),
 		LayoutOrder = self:_nextOrder(),
 		Parent = page,
 	})
@@ -1543,16 +2109,18 @@ function Module:AddDropdown(cfg: { Name: string, Options: { string }, Default: s
 		Text = "",
 		AutoButtonColor = false,
 		BackgroundTransparency = 1,
-		Size = UDim2.new(1, 0, 0, 38),
+		Size = UDim2.new(1, 0, 0, M.ddH),
 		Parent = box,
 	})
 	win:_label(header, {
 		Text = cfg.Name,
+		TextSize = M.ddLabel,
 		Position = UDim2.fromOffset(14, 0),
 		Size = UDim2.new(0.5, -14, 1, 0),
 	})
 	local valueLbl = win:_label(header, {
 		Text = "",
+		TextSize = M.ddLabel,
 		TextXAlignment = Enum.TextXAlignment.Right,
 		Position = UDim2.new(0.5, 0, 0, 0),
 		Size = UDim2.new(0.5, -34, 1, 0),
@@ -1568,7 +2136,7 @@ function Module:AddDropdown(cfg: { Name: string, Options: { string }, Default: s
 
 	local list = create("Frame", {
 		BackgroundTransparency = 1,
-		Position = UDim2.fromOffset(0, 38),
+		Position = UDim2.fromOffset(0, M.ddH),
 		Size = UDim2.new(1, 0, 0, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
 		Visible = false,
@@ -1600,11 +2168,11 @@ function Module:AddDropdown(cfg: { Name: string, Options: { string }, Default: s
 		local btn = create("TextButton", {
 			Text = tostring(name),
 			Font = FONT_MED,
-			TextSize = 13,
+			TextSize = M.ddText,
 			TextXAlignment = Enum.TextXAlignment.Left,
 			AutoButtonColor = false,
 			BackgroundTransparency = 1,
-			Size = UDim2.new(1, 0, 0, 30),
+			Size = UDim2.new(1, 0, 0, M.ddItem),
 			LayoutOrder = i,
 			Parent = list,
 		})
@@ -1649,6 +2217,7 @@ function Window:_renderThemes()
 	if not page then
 		return
 	end
+	local M = self.M
 	for _, child in ipairs(page:GetChildren()) do
 		if child:IsA("GuiObject") then
 			child:Destroy()
@@ -1656,8 +2225,16 @@ function Window:_renderThemes()
 	end
 	local layout = page:FindFirstChildOfClass("UIGridLayout")
 	if layout then
-		layout.CellSize = UDim2.fromOffset(self._themeCellW, 66)
-		layout.CellPadding = UDim2.fromOffset(11, 11)
+		layout.CellPadding = UDim2.fromOffset(M.themeGap, M.themeGap)
+		local spec = self._grids[page]
+		if spec then
+			spec.minW, spec.h, spec.gap, spec.maxCols = M.themeMinW, M.themeH, M.themeGap, 3
+		end
+		if self.IsMobile then
+			self:_applyGrid(page)
+		else
+			layout.CellSize = UDim2.fromOffset(self._themeCellW, M.themeH)
+		end
 	end
 
 	for i, theme in ipairs(self.ThemeList) do
@@ -1687,13 +2264,13 @@ function Window:_renderThemes()
 			BackgroundTransparency = 1,
 			Text = theme.Name,
 			Font = FONT_BOLD,
-			TextSize = 12,
+			TextSize = M.themeName,
 			TextColor3 = WHITE,
 			TextStrokeTransparency = 0.85,
 			TextXAlignment = Enum.TextXAlignment.Left,
 			TextTruncate = Enum.TextTruncate.AtEnd,
 			Position = UDim2.fromOffset(10, 6),
-			Size = UDim2.new(1, -20, 0, 16),
+			Size = UDim2.new(1, -20, 0, M.themeNameH),
 			Parent = card,
 		})
 		for idx, color in ipairs({ top, bottom }) do
@@ -1701,13 +2278,13 @@ function Window:_renderThemes()
 				BackgroundTransparency = 1,
 				Text = "#" .. color:ToHex(),
 				Font = FONT_MED,
-				TextSize = 9,
+				TextSize = M.themeHex,
 				TextColor3 = WHITE,
 				TextTransparency = 0.1,
 				TextStrokeTransparency = 0.9,
 				TextXAlignment = Enum.TextXAlignment.Left,
-				Position = UDim2.new(0, 10, 1, idx == 1 and -30 or -17),
-				Size = UDim2.fromOffset(90, 12),
+				Position = UDim2.new(0, 10, 1, idx == 1 and -M.themeHexY1 or -M.themeHexY2),
+				Size = UDim2.fromOffset(90, M.themeHexH),
 				Parent = card,
 			})
 		end
@@ -1756,20 +2333,33 @@ end
 -- Window: вкладка Configs (в памяти + экспорт/импорт JSON)
 ----------------------------------------------------------------------
 function Window:_buildConfigs(page: any)
+	local M = self.M
+	local mobile = self.IsMobile
 	local function caption(text: string, order: number)
-		return self:_label(page, { Text = text, TextSize = 12, Size = UDim2.new(1, 0, 0, 18), LayoutOrder = order }, "Muted")
+		return self:_label(page, { Text = text, TextSize = M.capText, Size = UDim2.new(1, 0, 0, mobile and 22 or 18), LayoutOrder = order }, "Muted")
 	end
 
-	local status = self:_label(page, { Text = "", Font = FONT_MED, TextSize = 12, Size = UDim2.new(1, 0, 0, 16), LayoutOrder = 99 }, "SubText")
+	local status = self:_label(page, {
+		Text = "",
+		Font = FONT_MED,
+		TextSize = M.statusText,
+		TextWrapped = mobile,
+		TextYAlignment = Enum.TextYAlignment.Top,
+		Size = UDim2.new(1, 0, 0, mobile and 36 or 16),
+		LayoutOrder = 99,
+	}, "SubText")
 	local function setStatus(msg: string)
 		status.Text = msg
 	end
 
 	-- 1) создание
 	caption("НОВЫЙ КОНФИГ", 1)
-	local createRow = self:_row(page, 46, 2, false)
-	local nameBox = self:_textBox(createRow, "Название конфига", UDim2.fromOffset(10, 7), UDim2.new(1, -134, 0, 32))
-	local saveBtn = self:_button(createRow, "Сохранить", UDim2.new(1, -10, 0.5, 0), Vector2.new(1, 0.5), UDim2.fromOffset(106, 32))
+	local rowH = mobile and 58 or 46
+	local boxH = mobile and 40 or 32
+	local saveW = mobile and 104 or 106
+	local createRow = self:_row(page, rowH, 2, false)
+	local nameBox = self:_textBox(createRow, "Название конфига", UDim2.fromOffset(10, (rowH - boxH) / 2), UDim2.new(1, -(saveW + 28), 0, boxH))
+	local saveBtn = self:_button(createRow, "Сохранить", UDim2.new(1, -10, 0.5, 0), Vector2.new(1, 0.5), UDim2.fromOffset(saveW, boxH))
 
 	-- 2) список сохранённых
 	caption("СОХРАНЁННЫЕ", 3)
@@ -1784,19 +2374,27 @@ function Window:_buildConfigs(page: any)
 	local emptyLabel = self:_label(page, {
 		Text = "Пока нет сохранённых конфигов. Введи название и нажми «Сохранить».",
 		Font = FONT_MED,
-		TextSize = 12,
+		TextSize = M.emptyText,
 		TextWrapped = true,
 		TextXAlignment = Enum.TextXAlignment.Center,
-		Size = UDim2.new(1, 0, 0, 30),
+		Size = UDim2.new(1, 0, 0, mobile and 44 or 30),
 		LayoutOrder = 5,
 	}, "Muted")
 
-	-- 3) экспорт / импорт
+	-- 3) экспорт / импорт (на телефоне: поле сверху, кнопки под ним)
 	caption("ЭКСПОРТ / ИМПОРТ", 6)
-	local ioRow = self:_row(page, 46, 7, false)
-	local ioBox = self:_textBox(ioRow, "JSON конфига", UDim2.fromOffset(10, 7), UDim2.new(1, -214, 0, 32))
-	local exportBtn = self:_button(ioRow, "Экспорт", UDim2.new(1, -96, 0.5, 0), Vector2.new(1, 0.5), UDim2.fromOffset(84, 32))
-	local importBtn = self:_button(ioRow, "Импорт", UDim2.new(1, -10, 0.5, 0), Vector2.new(1, 0.5), UDim2.fromOffset(78, 32))
+	local ioRow, ioBox, exportBtn, importBtn
+	if mobile then
+		ioRow = self:_row(page, 104, 7, false)
+		ioBox = self:_textBox(ioRow, "JSON конфига", UDim2.fromOffset(10, 8), UDim2.new(1, -20, 0, 40))
+		exportBtn = self:_button(ioRow, "Экспорт", UDim2.fromOffset(10, 56), Vector2.new(0, 0), UDim2.new(0.5, -15, 0, 40))
+		importBtn = self:_button(ioRow, "Импорт", UDim2.new(0.5, 5, 0, 56), Vector2.new(0, 0), UDim2.new(0.5, -15, 0, 40))
+	else
+		ioRow = self:_row(page, 46, 7, false)
+		ioBox = self:_textBox(ioRow, "JSON конфига", UDim2.fromOffset(10, 7), UDim2.new(1, -214, 0, 32))
+		exportBtn = self:_button(ioRow, "Экспорт", UDim2.new(1, -96, 0.5, 0), Vector2.new(1, 0.5), UDim2.fromOffset(84, 32))
+		importBtn = self:_button(ioRow, "Импорт", UDim2.new(1, -10, 0.5, 0), Vector2.new(1, 0.5), UDim2.fromOffset(78, 32))
+	end
 
 	local function countEnabled(data: any): number
 		local n = 0
@@ -1825,26 +2423,32 @@ function Window:_buildConfigs(page: any)
 
 		for i, name in ipairs(names) do
 			local data = self.SavedConfigs[name]
-			local r = self:_row(listFrame, 48, i, false)
+			local r = self:_row(listFrame, mobile and 96 or 48, i, false)
 			-- название (всегда белым, крупно) + строка с подробностями
 			self:_label(r, {
 				Text = name,
-				TextSize = 14,
-				Position = UDim2.fromOffset(14, 7),
-				Size = UDim2.new(1, -200, 0, 18),
+				TextSize = mobile and 15 or 14,
+				Position = UDim2.fromOffset(14, mobile and 8 or 7),
+				Size = mobile and UDim2.new(1, -28, 0, 20) or UDim2.new(1, -200, 0, 18),
 				TextTruncate = Enum.TextTruncate.AtEnd,
 			})
 			self:_label(r, {
 				Text = string.format("Включено модулей: %d  ·  Тема: %s", countEnabled(data), tostring(data.theme or "-")),
 				Font = FONT_MED,
-				TextSize = 10,
-				Position = UDim2.fromOffset(14, 27),
-				Size = UDim2.new(1, -200, 0, 14),
+				TextSize = mobile and 12 or 10,
+				Position = UDim2.fromOffset(14, mobile and 30 or 27),
+				Size = mobile and UDim2.new(1, -28, 0, 16) or UDim2.new(1, -200, 0, 14),
 				TextTruncate = Enum.TextTruncate.AtEnd,
 			}, "SubText")
 
-			local loadBtn = self:_button(r, "Загрузить", UDim2.new(1, -86, 0.5, 0), Vector2.new(1, 0.5), UDim2.fromOffset(88, 28))
-			local delBtn = self:_button(r, "Удалить", UDim2.new(1, -10, 0.5, 0), Vector2.new(1, 0.5), UDim2.fromOffset(70, 28))
+			local loadBtn, delBtn
+			if mobile then
+				loadBtn = self:_button(r, "Загрузить", UDim2.fromOffset(10, 52), Vector2.new(0, 0), UDim2.new(0.5, -15, 0, 36))
+				delBtn = self:_button(r, "Удалить", UDim2.new(0.5, 5, 0, 52), Vector2.new(0, 0), UDim2.new(0.5, -15, 0, 36))
+			else
+				loadBtn = self:_button(r, "Загрузить", UDim2.new(1, -86, 0.5, 0), Vector2.new(1, 0.5), UDim2.fromOffset(88, 28))
+				delBtn = self:_button(r, "Удалить", UDim2.new(1, -10, 0.5, 0), Vector2.new(1, 0.5), UDim2.fromOffset(70, 28))
+			end
 			loadBtn.MouseButton1Click:Connect(function()
 				local ok, err = self:LoadConfig(self.SavedConfigs[name])
 				setStatus(ok and ("Загружен: " .. name) or ("Ошибка: " .. tostring(err)))
@@ -1908,6 +2512,7 @@ function Window:GetConfig(): { [string]: any }
 		data.modules[mod.Tab.Name .. "::" .. mod.Name] = {
 			enabled = mod.Enabled,
 			bind = mod.Bind and mod.Bind.Name or nil,
+			pinned = (mod.Pinned == true),
 			options = opts,
 		}
 	end
@@ -1937,6 +2542,9 @@ function Window:LoadConfig(data: any): (boolean, string?)
 			if type(saved.enabled) == "boolean" then
 				mod:SetEnabled(saved.enabled)
 			end
+			if type(saved.pinned) == "boolean" then
+				mod:SetPinned(saved.pinned) -- на ПК ничего не делает
+			end
 		end
 	end
 	return true, nil
@@ -1951,16 +2559,29 @@ function Window:SetVisible(state: boolean)
 		return
 	end
 	self._visible = state
+	-- телефон: пока меню открыто, кнопка-открывалка и закреплённые кнопки скрыты
+	if self.Opener then
+		self.Opener.Visible = not state
+	end
+	for _, mod in ipairs(self.Modules) do
+		if mod._pinBtn then
+			mod._pinBtn.Visible = not state
+		end
+	end
 	if state then
 		self.Main.Visible = true
 		tween(self.Main, 0.25, { GroupTransparency = 0 })
-		tween(self._scale, 0.32, { Scale = self._baseScale }, Enum.EasingStyle.Quint)
+		if not self.IsMobile then
+			tween(self._scale, 0.32, { Scale = self._baseScale }, Enum.EasingStyle.Quint)
+		end
 		if self._blur then
 			tween(self._blur, 0.3, { Size = 18 })
 		end
 	else
 		local t = tween(self.Main, 0.18, { GroupTransparency = 1 })
-		tween(self._scale, 0.18, { Scale = self._baseScale * 0.94 })
+		if not self.IsMobile then
+			tween(self._scale, 0.18, { Scale = self._baseScale * 0.94 })
+		end
 		if self._blur then
 			tween(self._blur, 0.25, { Size = 0 })
 		end
@@ -2015,13 +2636,19 @@ function Window:SetLogo(assetId: string?)
 	self._logoImg.Visible = has
 	self._logoPlaceholder.Visible = true -- градиентная подложка под иконкой всегда
 	self._logoLetter.Visible = not has
+	if self._openerImg then
+		self._openerImg.Image = has and assetId or ""
+		self._openerImg.Visible = has
+		self._openerLetter.Visible = not has
+	end
 end
 
 function Window:Notify(title: string, text: string?, duration: number?)
+	local M = self.M
 	local slot = create("Frame", {
 		BackgroundTransparency = 1,
 		ClipsDescendants = true,
-		Size = UDim2.new(1, 0, 0, 58),
+		Size = UDim2.new(1, 0, 0, M.toastH),
 		Parent = self._toasts,
 	})
 	local toast = create("Frame", {
@@ -2045,7 +2672,7 @@ function Window:Notify(title: string, text: string?, duration: number?)
 	self:_gradient(bar, 90)
 	self:_label(toast, {
 		Text = tostring(title),
-		TextSize = 13,
+		TextSize = M.toastTitle,
 		Position = UDim2.fromOffset(20, 8),
 		Size = UDim2.new(1, -28, 0, 18),
 		TextTruncate = Enum.TextTruncate.AtEnd,
@@ -2054,9 +2681,9 @@ function Window:Notify(title: string, text: string?, duration: number?)
 		self:_label(toast, {
 			Text = tostring(text),
 			Font = FONT_MED,
-			TextSize = 11,
-			Position = UDim2.fromOffset(20, 28),
-			Size = UDim2.new(1, -28, 0, 22),
+			TextSize = M.toastBody,
+			Position = UDim2.fromOffset(20, M.toastBodyY),
+			Size = UDim2.new(1, -28, 0, M.toastBodyH),
 			TextWrapped = true,
 			TextYAlignment = Enum.TextYAlignment.Top,
 			TextTruncate = Enum.TextTruncate.AtEnd,
@@ -2076,6 +2703,7 @@ function Window:Notify(title: string, text: string?, duration: number?)
 end
 
 function Window:Destroy()
+	if self.HUD then self.HUD:Destroy() end
 	for _, conn in ipairs(self._conns) do
 		conn:Disconnect()
 	end
@@ -2096,19 +2724,253 @@ function makeDraggable(win: any, handle: GuiObject, target: GuiObject)
 		end
 		local startPos = target.Position
 		local startInput = input.Position
-		local moveConn, endConn
-		moveConn = UserInputService.InputChanged:Connect(function(i)
-			if isMove(i) then
+		trackDrag(input, function(i)
+			local d = i.Position - startInput
+			target.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+		end)
+	end)
+end
+
+----------------------------------------------------------------------
+-- CELESTIAL HUD: встроенный HUD, полностью управляемый Window.Theme
+----------------------------------------------------------------------
+function Window:_buildHUD()
+	local player = Players.LocalPlayer
+	local mobile = self.IsMobile
+	local hudGui = create("ScreenGui", {
+		Name = "CelestialHUD", ResetOnSpawn = false, IgnoreGuiInset = not mobile,
+		DisplayOrder = 90, ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+		Parent = self.Gui,
+	})
+	self.HUDGui = hudGui
+	local hud = { Rows = {}, Destroyed = false, Widgets = {}, _connections = {}, Window = self }
+	self.HUD = hud
+
+	-- Телефон: HUD компактнее и раскладывается сам. Перетаскивание отключено:
+	-- касания нужны игре (камера, джойстик), а HUD не должен их перехватывать.
+	local wmW, wmH, wmSize = 300, 30, 13
+	local arrW, arrRow, arrSize = 220, 20, 13
+	local wgW, wgRow, wgSize = 205, 19, 11
+	if mobile then
+		wmW, wmH, wmSize = 230, 28, 12
+		arrW, arrRow, arrSize = 150, 22, 13
+		wgW, wgRow, wgSize = 172, 20, 12
+	end
+
+	local function track(conn)
+		table.insert(hud._connections, conn)
+		return conn
+	end
+	local function frame(name, size, parent)
+		local obj = create("Frame", {Name=name, Size=size, BorderSizePixel=0, Parent=parent})
+		corner(obj, 6)
+		return obj
+	end
+	local function label(parent, name, size, pos, textValue, textSize)
+		return create("TextLabel", {Name=name, BackgroundTransparency=1, BorderSizePixel=0,
+			Size=size, Position=pos, Text=textValue or "", TextSize=textSize or 13,
+			Font=FONT_MED, TextXAlignment=Enum.TextXAlignment.Left,
+			TextYAlignment=Enum.TextYAlignment.Center, TextTruncate=Enum.TextTruncate.AtEnd,
+			Parent=parent})
+	end
+	local function themeObject(obj, prop, key)
+		self:_bind(function(t)
+			if obj.Parent then obj[prop] = t[key] end
+		end)
+	end
+
+	-- Область HUD: размер ScreenGui, запасной вариант — вьюпорт камеры.
+	local function area(): Vector2
+		local s = hudGui.AbsoluteSize
+		if s.X > 0 and s.Y > 0 then
+			return s
+		end
+		local cam = workspace.CurrentCamera
+		return cam and cam.ViewportSize or Vector2.new(800, 600)
+	end
+	local function draggable(obj, handle)
+		if mobile then
+			return
+		end
+		handle = handle or obj
+		track(handle.InputBegan:Connect(function(input)
+			if not isPress(input) then return end
+			local sx, sy = guiPos(obj, area())
+			local startInput = input.Position
+			trackDrag(input, function(i)
 				local d = i.Position - startInput
-				target.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
-			end
-		end)
-		endConn = UserInputService.InputEnded:Connect(function(i)
-			if isPress(i) then
-				moveConn:Disconnect()
-				endConn:Disconnect()
-			end
-		end)
+				clampInGui(obj, area(), sx + d.X, sy + d.Y)
+			end)
+		end))
+	end
+
+	-- Watermark: ник, user id и локальное время (на телефоне без user id).
+	local watermark = frame("Watermark", UDim2.fromOffset(wmW, wmH), hudGui)
+	watermark.Position = mobile and UDim2.new(0.5, -wmW / 2, 0, 6) or UDim2.fromOffset(110, 10)
+	local wmStroke = create("UIStroke", {Thickness=1, Parent=watermark})
+	local wmText = label(watermark, "Content", UDim2.new(1,-16,1,0), UDim2.fromOffset(8,0), "", wmSize)
+	wmText.TextXAlignment = Enum.TextXAlignment.Center
+	themeObject(watermark, "BackgroundColor3", "Background")
+	themeObject(wmStroke, "Color", "Stroke")
+	self:_bind(function(t) wmText.TextColor3 = t.Text end)
+	local function updateWatermark()
+		if hud.Destroyed then return end
+		local timeText = os.date("%H:%M")
+		if mobile then
+			wmText.Text = string.upper(player.Name) .. "  »  " .. timeText
+		else
+			wmText.Text = string.upper(player.Name) .. "  »  " .. tostring(player.UserId) .. "  »  " .. timeText
+		end
+	end
+	draggable(watermark)
+
+	-- ArrayList: только реальные модули этой библиотеки.
+	-- AnchorPoint (0,0): иначе clamp по AbsolutePosition сдвигал список влево на его ширину.
+	local arrayRoot = create("Frame", {Name="ArrayList", BackgroundTransparency=1,
+		Position = mobile and UDim2.new(1, -(arrW + self.M.opener + 20), 0, 12) or UDim2.new(1, -(arrW + 10), 0, 55),
+		Size=UDim2.fromOffset(arrW,0), AutomaticSize=Enum.AutomaticSize.Y, Parent=hudGui})
+	create("UIListLayout", {Padding=UDim.new(0,3), SortOrder=Enum.SortOrder.LayoutOrder,
+		HorizontalAlignment=Enum.HorizontalAlignment.Right, Parent=arrayRoot})
+	local function refreshArray()
+		for _, child in ipairs(arrayRoot:GetChildren()) do if child:IsA("TextLabel") then child:Destroy() end end
+		local active = {}
+		for _, mod in ipairs(self.Modules) do if mod.Enabled then table.insert(active, mod) end end
+		table.sort(active, function(a,b) return a.Name < b.Name end)
+		for i, mod in ipairs(active) do
+			local bind = (mod.Bind and not mobile) and ("  [" .. mod.Bind.Name .. "]") or ""
+			local row = label(arrayRoot, "Module_"..i, UDim2.fromOffset(arrW,arrRow), UDim2.new(), mod.Name .. bind, arrSize)
+			row.LayoutOrder = i
+			row.TextXAlignment = Enum.TextXAlignment.Right
+			row.BackgroundTransparency = 0.12
+			row.BackgroundColor3 = self.Theme.Surface
+			row.TextColor3 = self.Theme.Accent
+		end
+	end
+	draggable(arrayRoot)
+
+	-- Target HUD: данные приходят из SetTarget, пока их нет — скрыт.
+	local targetRoot = frame("TargetHud", UDim2.fromOffset(212,62), hudGui)
+	targetRoot.Visible = false
+	targetRoot.Position = UDim2.new(0.5,-106,mobile and 0.6 or 0.72,0)
+	local targetStroke = create("UIStroke", {Thickness=1, Parent=targetRoot})
+	local targetName = label(targetRoot,"TargetName",UDim2.new(1,-16,0,22),UDim2.fromOffset(8,5),"",14)
+	local hpBack = frame("HealthBack", UDim2.new(1,-16,0,9), targetRoot)
+	hpBack.Position = UDim2.fromOffset(8,39)
+	local hpFill = frame("HealthFill", UDim2.fromScale(1,1), hpBack)
+	local hpText = label(targetRoot,"HealthText",UDim2.new(1,-16,0,17),UDim2.fromOffset(8,23),"",11)
+	themeObject(targetRoot,"BackgroundColor3","Background")
+	themeObject(targetStroke,"Color","Stroke")
+	self:_bind(function(t) targetName.TextColor3=t.Text; hpText.TextColor3=t.SubText; hpBack.BackgroundColor3=t.Field; hpFill.BackgroundColor3=t.Accent end)
+	draggable(targetRoot)
+	function hud:SetTarget(targetPlayer, humanoid)
+		if self.Destroyed then return end
+		if not targetPlayer or not humanoid then targetRoot.Visible=false; return end
+		targetRoot.Visible=true
+		targetName.Text=targetPlayer.DisplayName or targetPlayer.Name
+		local ratio = humanoid.MaxHealth > 0 and math.clamp(humanoid.Health/humanoid.MaxHealth,0,1) or 0
+		hpFill.Size=UDim2.fromScale(ratio,1)
+		hpText.Text=string.format("HP: %.1f / %.1f", humanoid.Health, humanoid.MaxHealth)
+	end
+
+	-- Панели с реальными данными. По умолчанию пустые; строки задаёт вызывающий код.
+	-- Телефон: панели лежат в одной колонке слева (скрытые места не занимают).
+	local widgetHost = hudGui
+	if mobile then
+		widgetHost = create("Frame", {Name="Widgets", BackgroundTransparency=1,
+			Position=UDim2.fromOffset(8,44), Size=UDim2.fromOffset(wgW,0),
+			AutomaticSize=Enum.AutomaticSize.Y, Parent=hudGui})
+		create("UIListLayout", {Padding=UDim.new(0,6), SortOrder=Enum.SortOrder.LayoutOrder, Parent=widgetHost})
+	end
+	local function buildWidget(name, title, xScale, yOffset)
+		local root = frame(name, UDim2.fromOffset(wgW,30), widgetHost)
+		if not mobile then root.Position=UDim2.new(xScale,0,0,yOffset) end
+		local head=frame("Header",UDim2.new(1,0,0,26),root)
+		local headText=label(head,"Title",UDim2.new(1,-14,1,0),UDim2.fromOffset(7,0),title,wgSize+1)
+		local body=frame("Body",UDim2.new(1,0,0,0),root)
+		body.Position=UDim2.fromOffset(0,28)
+		themeObject(root,"BackgroundColor3","Background")
+		themeObject(head,"BackgroundColor3","Surface")
+		themeObject(body,"BackgroundColor3","Background")
+		self:_bind(function(t) headText.TextColor3=t.Accent end)
+		local widget={Root=root,Body=body,Rows={}}
+		hud.Widgets[name]=widget
+		root.Visible=false
+		draggable(root)
+		return widget
+	end
+	function hud:SetRows(widgetName, rows)
+		if self.Destroyed then return end
+		local widget=self.Widgets[widgetName]
+		if not widget then return end
+		widget.Rows=type(rows)=="table" and rows or {}
+		for _, child in ipairs(widget.Body:GetChildren()) do if child.Name=="DataRow" then child:Destroy() end end
+		for i, item in ipairs(widget.Rows) do
+			local left=type(item)=="table" and tostring(item[1] or "") or tostring(item)
+			local right=type(item)=="table" and tostring(item[2] or "") or ""
+			local row=label(widget.Body,"DataRow",UDim2.new(1,-14,0,wgRow),UDim2.fromOffset(7,(i-1)*wgRow),left..(right~="" and ("     "..right) or ""),wgSize)
+			row.Name="DataRow"
+			self.Window:_bind(function(t) if row.Parent then row.TextColor3=t.Text end end)
+		end
+		widget.Body.Size=UDim2.new(1,0,0,#widget.Rows*wgRow+5)
+		widget.Root.Size=UDim2.new(0,wgW,0,30+#widget.Rows*wgRow+5)
+		widget.Root.Visible=#widget.Rows>0
+	end
+	buildWidget("Cooldowns","Cooldowns",0.20,110)
+	buildWidget("Potions","Potions",0.53,110)
+	if not mobile then
+		buildWidget("Keybinds","Keybinds",0.02,250) -- на телефоне клавиш нет
+	end
+	buildWidget("StaffViewer","Staff Viewer",0.58,390)
+
+	function hud:RefreshModules()
+		if self.Destroyed then return end
+		refreshArray()
+		local rows={}
+		for _, mod in ipairs(self.Window.Modules) do
+			if mod.Enabled and mod.Bind then table.insert(rows,{mod.Name,"["..mod.Bind.Name.."]"}) end
+		end
+		self:SetRows("Keybinds",rows)
+	end
+	function hud:ApplyTheme(theme)
+		-- All theme-sensitive objects are registered through Window:_bind.
+		-- SetTheme triggers those bindings; this method exists for external callers.
+		return theme == self.Window.Theme
+	end
+	function hud:Destroy()
+		if self.Destroyed then return end
+		self.Destroyed=true
+		for _, conn in ipairs(self._connections) do pcall(function() conn:Disconnect() end) end
+		table.clear(self._connections)
+		if hudGui.Parent then hudGui:Destroy() end
+	end
+
+	-- Время обновляем раз в секунду (раньше — каждый кадр: лишняя работа, особенно на телефоне).
+	task.spawn(function()
+		while not hud.Destroyed do
+			updateWatermark()
+			task.wait(1)
+		end
+	end)
+
+	-- ПК: держим перетаскиваемые элементы внутри экрана. На телефоне раскладка
+	-- задаётся долями экрана и подстраивается сама, clamp не нужен.
+	local function clampAll()
+		local a = area()
+		for _, obj in ipairs({watermark, arrayRoot, targetRoot}) do
+			if obj.Parent then clampInGui(obj, a) end
+		end
+	end
+	if not mobile then
+		track(workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(clampAll))
+		local cam=workspace.CurrentCamera
+		if cam then track(cam:GetPropertyChangedSignal("ViewportSize"):Connect(clampAll)) end
+		track(hudGui:GetPropertyChangedSignal("AbsoluteSize"):Connect(clampAll))
+	end
+	self:_bind(function(theme) hud:ApplyTheme(theme) end)
+	task.defer(function()
+		if not mobile then clampAll() end
+		refreshArray()
+		updateWatermark()
 	end)
 end
 
@@ -2116,10 +2978,12 @@ end
 -- Window: сборка интерфейса
 ----------------------------------------------------------------------
 function Window:_build(config: WindowConfig, player: Player)
+	local M = self.M
+	local mobile = self.IsMobile
 	local size = self.Size
-	local contentW = size.X - 202
-	self._cellW = math.floor((contentW - 14 - 30 - 14) / 2)
-	self._themeCellW = math.floor((contentW - 14 - 30 - 22) / 3)
+	local contentW = size.X - M.sidebarW
+	self._cellW = math.floor((contentW - M.pageL - M.pageR - M.gapX) / 2)
+	self._themeCellW = math.floor((contentW - M.pageL - M.pageR - 2 * M.themeGap) / 3)
 
 	local parent = config.Parent or player:WaitForChild("PlayerGui")
 	local old = parent:FindFirstChild("CelestialUI")
@@ -2131,57 +2995,97 @@ function Window:_build(config: WindowConfig, player: Player)
 		oldBlur:Destroy()
 	end
 
+	-- Телефон: IgnoreGuiInset = false, чтобы окно не залезало под верхнюю панель Roblox.
 	local gui = create("ScreenGui", {
 		Name = "CelestialUI",
 		ResetOnSpawn = false,
-		IgnoreGuiInset = true,
+		IgnoreGuiInset = not mobile,
 		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
 		DisplayOrder = 100,
 		Parent = parent,
 	})
 	self.Gui = gui
 
+	-- Уведомления: на ПК справа сверху, на телефоне по центру сверху (справа кнопка-открывалка).
 	local toasts = create("Frame", {
 		Name = "Toasts",
 		BackgroundTransparency = 1,
-		AnchorPoint = Vector2.new(1, 0),
-		Position = UDim2.new(1, -16, 0, 16),
-		Size = UDim2.fromOffset(270, 0),
+		AnchorPoint = mobile and Vector2.new(0.5, 0) or Vector2.new(1, 0),
+		Position = mobile and UDim2.new(0.5, 0, 0, M.toastEdge) or UDim2.new(1, -M.toastEdge, 0, M.toastEdge),
+		Size = mobile and UDim2.new(1, -2 * M.toastEdge, 0, 0) or UDim2.fromOffset(270, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
 		ZIndex = 10000,
 		Parent = gui,
 	})
+	if mobile then
+		create("UISizeConstraint", { MaxSize = Vector2.new(320, math.huge), Parent = toasts })
+	end
 	create("UIListLayout", { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder, Parent = toasts })
 	self._toasts = toasts
 
-	if config.Blur ~= false then
+	-- Блюр: на ПК включён по умолчанию, на телефоне выключен (тяжело для GPU).
+	local wantBlur
+	if mobile then
+		wantBlur = (config.Blur == true)
+	else
+		wantBlur = (config.Blur ~= false)
+	end
+	if wantBlur then
 		self._blur = create("BlurEffect", { Name = "CelestialBlur", Size = 0, Parent = Lighting })
 	end
 
+	-- ПК: окно фиксированного размера, уменьшается целиком. Телефон: масштаб 1, размер от экрана.
 	local camera = workspace.CurrentCamera
 	local vp = camera and camera.ViewportSize or Vector2.new(1920, 1080)
-	self._baseScale = math.min(1, vp.X / (size.X + 40), vp.Y / (size.Y + 40))
+	self._baseScale = mobile and 1 or math.min(1, vp.X / (size.X + 40), vp.Y / (size.Y + 40))
 
 	-- главное окно
 	local main = create("CanvasGroup", {
 		Name = "Main",
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.fromScale(0.5, 0.5),
-		Size = UDim2.fromOffset(size.X, size.Y),
+		Size = mobile and UDim2.new(1, -2 * M.margin, 1, -2 * M.margin) or UDim2.fromOffset(size.X, size.Y),
 		BorderSizePixel = 0,
 		GroupTransparency = 1,
 		Visible = false,
 		Parent = gui,
 	})
+	if mobile then
+		create("UISizeConstraint", { MaxSize = Vector2.new(size.X, size.Y), Parent = main })
+	end
 	corner(main, 14)
 	self:_themeProp(main, "BackgroundColor3", "Background")
 	local mainStroke = create("UIStroke", { Thickness = 1, Transparency = 0.4, Parent = main })
 	self:_themeProp(mainStroke, "Color", "Stroke")
-	self._scale = create("UIScale", { Scale = self._baseScale * 0.92, Parent = main })
+	self._scale = create("UIScale", { Scale = self._baseScale * (mobile and 1 or 0.92), Parent = main })
 	self.Main = main
 
+	-- затемнение под панелью настроек (телефон); создаётся после Main, поэтому лежит выше него
+	if mobile then
+		local backdrop = create("TextButton", {
+			Name = "Backdrop",
+			Text = "",
+			AutoButtonColor = false,
+			BorderSizePixel = 0,
+			BackgroundColor3 = Color3.new(0, 0, 0),
+			BackgroundTransparency = 1,
+			Size = UDim2.fromScale(1, 1),
+			Visible = false,
+			Parent = gui,
+		})
+		backdrop.MouseButton1Click:Connect(function()
+			for _, mod in ipairs(self.Modules) do
+				if mod._panelOpen then
+					mod:SetSettingsOpen(false)
+				end
+			end
+		end)
+		self._backdrop = backdrop
+	end
+
 	-- боковая панель
-	local sidebar = create("Frame", { Name = "Sidebar", BackgroundTransparency = 1, Size = UDim2.new(0, 202, 1, 0), Parent = main })
+	local sidebar = create("Frame", { Name = "Sidebar", BackgroundTransparency = 1, Size = UDim2.new(0, M.sidebarW, 1, 0), Parent = main })
+	self._sidebar = sidebar
 	local divider = create("Frame", {
 		BorderSizePixel = 0,
 		AnchorPoint = Vector2.new(1, 0),
@@ -2191,16 +3095,19 @@ function Window:_build(config: WindowConfig, player: Player)
 	})
 	self:_themeProp(divider, "BackgroundColor3", "Stroke")
 
-	local sideHeader = create("Frame", { Name = "Header", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 72), Parent = sidebar })
-	makeDraggable(self, sideHeader, main)
+	local sideHeader = create("Frame", { Name = "Header", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, M.headerH), Parent = sidebar })
+	if not mobile then
+		makeDraggable(self, sideHeader, main) -- на телефоне окно на весь экран: двигать нечего
+	end
 
 	local logo = create("Frame", {
 		BorderSizePixel = 0,
 		BackgroundColor3 = rgb(30, 30, 30),
-		Position = UDim2.fromOffset(10, 10),
-		Size = UDim2.fromOffset(52, 52),
+		Position = UDim2.fromOffset(M.logoX, M.logoY),
+		Size = UDim2.fromOffset(M.logo, M.logo),
 		Parent = sideHeader,
 	})
+	self._logoFrame = logo
 	corner(logo, 12)
 	local logoImg = create("ImageLabel", {
 		BackgroundTransparency = 1,
@@ -2229,7 +3136,7 @@ function Window:_build(config: WindowConfig, player: Player)
 		BackgroundTransparency = 1,
 		Text = string.upper(firstChar),
 		Font = FONT_BOLD,
-		TextSize = 28,
+		TextSize = M.logoLetter,
 		TextColor3 = WHITE,
 		Size = UDim2.fromScale(1, 1),
 		Parent = logoPlaceholder,
@@ -2240,22 +3147,27 @@ function Window:_build(config: WindowConfig, player: Player)
 	self._logoImg = logoImg
 	self._logoPlaceholder = logoPlaceholder
 	self._logoLetter = logoLetter
-	self:SetLogo(config.Logo)
 
 	local titleLabel = create("TextLabel", {
 		BackgroundTransparency = 1,
 		Text = titleText,
 		Font = FONT_BOLD,
-		TextSize = 22,
+		TextSize = M.titleSize,
 		TextColor3 = WHITE,
 		TextXAlignment = Enum.TextXAlignment.Left,
 		TextTruncate = Enum.TextTruncate.AtEnd,
-		Position = UDim2.fromOffset(72, 10),
-		Size = UDim2.new(1, -80, 0, 52),
+		Position = UDim2.fromOffset(M.titleX, M.logoY),
+		Size = UDim2.new(1, -(M.titleX + 8), 0, M.logo),
 		Parent = sideHeader,
 	})
 	self._titleLabel = titleLabel
-	if config.AnimatedTitle ~= false then
+
+	-- Анимация заголовка: на телефоне по умолчанию выключена (каждый кадр + батарея).
+	local animateTitle = config.AnimatedTitle
+	if animateTitle == nil then
+		animateTitle = not mobile
+	end
+	if animateTitle then
 		table.insert(self._conns, RunService.RenderStepped:Connect(function()
 			if not main.Visible then
 				return
@@ -2268,14 +3180,74 @@ function Window:_build(config: WindowConfig, player: Player)
 		end))
 	end
 
+	-- Телефон: плавающая кнопка открытия меню (вместо ToggleKey). Касание — открыть, перетащить — переместить.
+	if mobile then
+		local opener = create("TextButton", {
+			Name = "Opener",
+			Text = "",
+			AutoButtonColor = false,
+			BorderSizePixel = 0,
+			BackgroundColor3 = WHITE,
+			BackgroundTransparency = 0.1,
+			Size = UDim2.fromOffset(M.opener, M.opener),
+			ZIndex = 3,
+			Parent = gui,
+		})
+		corner(opener, M.opener / 2)
+		self:_gradient(opener, 45)
+		create("UIStroke", {
+			Thickness = 2,
+			Color = WHITE,
+			Transparency = 0.25,
+			ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+			Parent = opener,
+		})
+		self._openerLetter = create("TextLabel", {
+			BackgroundTransparency = 1,
+			Text = string.upper(firstChar),
+			Font = FONT_BOLD,
+			TextSize = 24,
+			TextColor3 = WHITE,
+			Size = UDim2.fromScale(1, 1),
+			Parent = opener,
+		})
+		self._openerImg = create("ImageLabel", {
+			BackgroundTransparency = 1,
+			ScaleType = Enum.ScaleType.Fit,
+			Image = "",
+			Visible = false,
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromScale(0.5, 0.5),
+			Size = UDim2.new(1, -12, 1, -12),
+			Parent = opener,
+		})
+		self.Opener = opener
+		self:_makeFloat(opener, { w = M.opener, h = M.opener, right = 12, top = 12 }, function()
+			self:SetVisible(true)
+		end)
+	end
+	self:SetLogo(config.Logo)
+
 	-- список вкладок
-	local list = create("Frame", {
+	local listProps = {
 		Name = "List",
 		BackgroundTransparency = 1,
-		Position = UDim2.fromOffset(10, 82),
-		Size = UDim2.new(1, -20, 1, -82 - 64),
+		Position = UDim2.fromOffset(M.listSide, M.listY),
+		Size = UDim2.new(1, -2 * M.listSide, 1, -(M.listY + M.listBottom)),
 		Parent = sidebar,
-	})
+	}
+	local list
+	if mobile then
+		-- вкладок может быть больше, чем помещается по высоте экрана телефона: нужен скролл
+		listProps.BorderSizePixel = 0
+		listProps.CanvasSize = UDim2.new()
+		listProps.AutomaticCanvasSize = Enum.AutomaticSize.Y
+		listProps.ScrollBarThickness = 0
+		listProps.ScrollingDirection = Enum.ScrollingDirection.Y
+		list = create("ScrollingFrame", listProps)
+	else
+		list = create("Frame", listProps)
+	end
 	create("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder, Parent = list })
 	self._list = list
 
@@ -2285,24 +3257,34 @@ function Window:_build(config: WindowConfig, player: Player)
 		Text = "",
 		AutoButtonColor = false,
 		BackgroundTransparency = 1,
-		Position = UDim2.new(0, 14, 1, -46),
-		Size = UDim2.new(1, -28, 0, 36),
+		Position = UDim2.new(0, M.exitSide, 1, -M.exitBottom),
+		Size = UDim2.new(1, -2 * M.exitSide, 0, M.exitH),
 		Parent = sidebar,
 	})
-	drawPower(exitBtn)
+	self._powerDisc = drawPower(exitBtn)
 	local exitLabel = self:_label(exitBtn, {
 		Text = "Выйти",
-		TextSize = 15,
+		TextSize = M.exitText,
 		Position = UDim2.fromOffset(36, 0),
 		Size = UDim2.new(1, -36, 1, 0),
 	}, "Muted")
-	exitBtn.MouseEnter:Connect(function()
+	self._exitLabel = exitLabel
+	onHover(exitBtn, function()
 		tween(exitLabel, 0.18, { Position = UDim2.fromOffset(42, 0), TextColor3 = self.Theme.Text })
-	end)
-	exitBtn.MouseLeave:Connect(function()
+	end, function()
 		tween(exitLabel, 0.18, { Position = UDim2.fromOffset(36, 0), TextColor3 = self.Theme.Muted })
 	end)
+	local exitArmed = false
 	exitBtn.MouseButton1Click:Connect(function()
+		-- телефон: «Выйти» уничтожает меню целиком, поэтому нужно подтверждение вторым касанием
+		if mobile and not exitArmed then
+			exitArmed = true
+			self:Notify("Выход", "Нажмите «Выйти» ещё раз, чтобы закрыть меню", 2)
+			task.delay(2, function()
+				exitArmed = false
+			end)
+			return
+		end
 		if config.OnExit then
 			config.OnExit()
 		else
@@ -2314,25 +3296,27 @@ function Window:_build(config: WindowConfig, player: Player)
 	local content = create("Frame", {
 		Name = "Content",
 		BackgroundTransparency = 1,
-		Position = UDim2.fromOffset(202, 0),
-		Size = UDim2.new(1, -202, 1, 0),
+		Position = UDim2.fromOffset(M.sidebarW, 0),
+		Size = UDim2.new(1, -M.sidebarW, 1, 0),
 		Parent = main,
 	})
-	local top = create("Frame", { Name = "Top", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 72), Parent = content })
-	makeDraggable(self, top, main)
+	self._content = content
+	local top = create("Frame", { Name = "Top", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, M.topH), Parent = content })
+	if not mobile then
+		makeDraggable(self, top, main)
+	end
 
-	local searchW = contentW - 93
 	local searchHolder = create("Frame", {
 		BorderSizePixel = 0,
-		Position = UDim2.fromOffset(12, 18),
-		Size = UDim2.fromOffset(searchW, 34),
+		Position = UDim2.fromOffset(M.searchX, M.searchY),
+		Size = UDim2.new(1, -M.searchRight, 0, M.searchH),
 		Parent = top,
 	})
 	corner(searchHolder, 8)
 	self:_themeProp(searchHolder, "BackgroundColor3", "Field")
 	local searchStroke = create("UIStroke", { Thickness = 1, Parent = searchHolder })
 	self:_themeProp(searchStroke, "Color", "Stroke")
-	drawMagnifier(searchHolder)
+	drawMagnifier(searchHolder, M.glyphY)
 
 	local searchBox = create("TextBox", {
 		Name = "Search",
@@ -2341,7 +3325,7 @@ function Window:_build(config: WindowConfig, player: Player)
 		PlaceholderColor3 = rgb(230, 230, 230),
 		TextColor3 = WHITE,
 		Font = FONT_BOLD,
-		TextSize = 14,
+		TextSize = M.searchText,
 		ClearTextOnFocus = false,
 		TextXAlignment = Enum.TextXAlignment.Left,
 		BackgroundTransparency = 1,
@@ -2360,14 +3344,14 @@ function Window:_build(config: WindowConfig, player: Player)
 		self:_applySearch(searchBox.Text)
 	end))
 
-	-- кнопка-папка (Configs) и шестерёнка (Themes)
+	-- кнопка-папка (Configs) и шестерёнка (Themes); на телефоне ещё крестик «закрыть меню»
 	local folderBtn = create("TextButton", {
 		Text = "",
 		AutoButtonColor = false,
 		BackgroundTransparency = 1,
 		AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.fromOffset(contentW - 61, 35),
-		Size = UDim2.fromOffset(30, 30),
+		Position = UDim2.new(1, -M.folderX, 0, M.barCY),
+		Size = UDim2.fromOffset(M.barBtn, M.barBtn),
 		Parent = top,
 	})
 	local folderIcon = drawFolder(folderBtn, rgb(190, 190, 190))
@@ -2379,32 +3363,57 @@ function Window:_build(config: WindowConfig, player: Player)
 		AutoButtonColor = false,
 		BackgroundTransparency = 1,
 		AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.fromOffset(contentW - 28, 35),
-		Size = UDim2.fromOffset(30, 30),
+		Position = UDim2.new(1, -M.gearX, 0, M.barCY),
+		Size = UDim2.fromOffset(M.barBtn, M.barBtn),
 		Parent = top,
 	})
-	local themeIcon = makeIcon(themeBtn, Celestial.Icons.Gear, 20, {
+	local themeIcon = makeIcon(themeBtn, Celestial.Icons.Gear, M.barIcon, {
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.fromScale(0.5, 0.5),
 	})
 	setIconColor(themeIcon, rgb(190, 190, 190))
 	self._themeIcon = themeIcon
 
+	if mobile then
+		local closeBtn = create("TextButton", {
+			Name = "Close",
+			Text = "",
+			AutoButtonColor = false,
+			BackgroundTransparency = 1,
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.new(1, -M.closeX, 0, M.barCY),
+			Size = UDim2.fromOffset(M.barBtn, M.barBtn),
+			Parent = top,
+		})
+		for _, rot in ipairs({ 45, -45 }) do
+			create("Frame", {
+				BackgroundColor3 = rgb(190, 190, 190),
+				BorderSizePixel = 0,
+				AnchorPoint = Vector2.new(0.5, 0.5),
+				Position = UDim2.fromScale(0.5, 0.5),
+				Size = UDim2.fromOffset(20, 3),
+				Rotation = rot,
+				Parent = closeBtn,
+			})
+		end
+		closeBtn.MouseButton1Click:Connect(function()
+			self:SetVisible(false)
+		end)
+	end
+
 	local colorProp = themeIcon:IsA("ImageLabel") and "ImageColor3" or "TextColor3"
-	themeBtn.MouseEnter:Connect(function()
+	onHover(themeBtn, function()
 		self._themeHover = true
 		self:_updateThemeGear()
 		tween(themeIcon, 0.15, { [colorProp] = WHITE })
-	end)
-	themeBtn.MouseLeave:Connect(function()
+	end, function()
 		self._themeHover = false
 		self:_updateThemeGear()
 		tween(themeIcon, 0.15, { [colorProp] = rgb(190, 190, 190) })
 	end)
-	folderBtn.MouseEnter:Connect(function()
+	onHover(folderBtn, function()
 		tween(folderIcon, 0.2, { Rotation = -12 }, Enum.EasingStyle.Quint)
-	end)
-	folderBtn.MouseLeave:Connect(function()
+	end, function()
 		tween(folderIcon, 0.2, { Rotation = 0 }, Enum.EasingStyle.Quint)
 	end)
 
@@ -2421,8 +3430,8 @@ function Window:_build(config: WindowConfig, player: Player)
 		Name = "Pages",
 		BackgroundTransparency = 1,
 		ClipsDescendants = true,
-		Position = UDim2.fromOffset(0, 73),
-		Size = UDim2.new(1, 0, 1, -73),
+		Position = UDim2.fromOffset(0, M.topH + 1),
+		Size = UDim2.new(1, 0, 1, -(M.topH + 1)),
 		Parent = content,
 	})
 	self._pages = pages
@@ -2438,6 +3447,7 @@ function Window:_build(config: WindowConfig, player: Player)
 	self._themesTab = themesTab
 	self:_buildConfigs(configsTab.Page)
 	self:_renderThemes()
+	self:_buildHUD()
 
 	folderBtn.MouseButton1Click:Connect(function()
 		self:_selectTab(configsTab)
@@ -2453,6 +3463,14 @@ function Window:_build(config: WindowConfig, player: Player)
 	table.insert(self._conns, UserInputService.InputBegan:Connect(function(input, processed)
 		self:_onInput(input, processed)
 	end))
+
+	-- Телефон: следим за размером экрана (поворот) и сразу применяем раскладку.
+	if mobile then
+		table.insert(self._conns, gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+			self:_onResize()
+		end))
+		self:_applyLayout()
+	end
 end
 
 ----------------------------------------------------------------------
@@ -2475,9 +3493,21 @@ function Celestial.new(config: WindowConfig?): any
 	self.Size = config.Size or Vector2.new(730, 604)
 	self.Theme = self:_findTheme(config.Theme) or self.ThemeList[1]
 
+	-- Режим: Mobile = true/false задаёт явно (удобно для проверки в Studio), иначе определяется сам.
+	if config.Mobile == nil then
+		self.IsMobile = detectMobile()
+	else
+		self.IsMobile = (config.Mobile == true)
+	end
+	self.M = self.IsMobile and METRICS.mobile or METRICS.desktop
+
 	self._themed = {}
 	self._conns = {}
 	self._allPages = {}
+	self._grids = {}
+	self._pads = {}
+	self._floats = {}
+	self._pinSlots = {}
 	self._sections = {}
 	self._sectionCount = 0
 	self._moduleCounter = 0
