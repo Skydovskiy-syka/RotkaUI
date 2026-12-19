@@ -43,7 +43,7 @@ local RUN_DEMO = false -- false → только библиотека (return Li
 --------------------------------------------------------------------------------
 local Assets = {
 	-- Логотип в Watermark (круг слева от "Celestial / UID") — HUD → Watermark.
-	Logo = "rbxassetid://126946433097009",
+	Logo = "rbxassetid://71968677780265",
 
 	Icons = {
 		-- Скрещённые мечи в панели Kill Feed — HUD → Kill Feed.
