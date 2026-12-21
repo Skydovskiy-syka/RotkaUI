@@ -3283,7 +3283,7 @@ function Window:_build(config: WindowConfig, player: Player)
 		ResetOnSpawn = false,
 		IgnoreGuiInset = not mobile,
 		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
-		DisplayOrder = 100,
+		DisplayOrder = 9999,
 		Parent = parent,
 	})
 	self.Gui = gui
