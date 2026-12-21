@@ -825,17 +825,6 @@ function Window:_themeProp(inst: Instance, prop: string, key: string)
 	end)
 end
 
-function Window:_flowSequence(): ColorSequence
-	local theme = self.Theme
-	local phase = os.clock() * (self.FlowSpeed or 0.3)
-	local keys = {}
-	for i = 0, 6 do
-		local t = i / 6
-		keys[i + 1] = ColorSequenceKeypoint.new(t, themeColor(theme, FLOW_KEY, phase - t * 0.5))
-	end
-	return ColorSequence.new(keys)
-end
-
 function Window:_gradient(parent: Instance, rotation: number?): any
 	local grad = create("UIGradient", { Rotation = rotation or 0, Color = self:_flowSequence(), Parent = parent })
 	self._gradients[grad] = true
@@ -919,6 +908,17 @@ local function themeColor(theme: Theme, key: string?, t: number?): Color3
 		return value
 	end
 	return theme.Accent
+end
+
+function Window:_flowSequence(): ColorSequence
+	local theme = self.Theme
+	local phase = os.clock() * (self.FlowSpeed or 0.3)
+	local keys = {}
+	for i = 0, 6 do
+		local t = i / 6
+		keys[i + 1] = ColorSequenceKeypoint.new(t, themeColor(theme, FLOW_KEY, phase - t * 0.5))
+	end
+	return ColorSequence.new(keys)
 end
 
 function Window:GetColor(key: string?, offset: number?): Color3
