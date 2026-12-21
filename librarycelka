@@ -179,6 +179,9 @@ local RunService = game:GetService("RunService")
 local WHITE = Color3.new(1, 1, 1)
 local FONT_BOLD = Enum.Font.GothamBold
 local FONT_MED = Enum.Font.GothamMedium
+local MONTSERRAT = "rbxasset://fonts/families/Montserrat.json"
+local FACE_BOLD = Font.new(MONTSERRAT, Enum.FontWeight.Bold)
+local FACE_REG = Font.new(MONTSERRAT, Enum.FontWeight.Regular)
 local makeDraggable -- определяется ниже (нужен и Window, и Module)
 
 -- Телефон/планшет без мыши: hover там «залипает», поэтому hover-анимации выключаем.
@@ -255,6 +258,11 @@ local function create(className: string, props: { [string]: any }): any
 		if key ~= "Parent" then
 			inst[key] = value
 		end
+	end
+	if props.Font == FONT_BOLD then
+		inst.FontFace = FACE_BOLD
+	elseif props.Font == FONT_MED then
+		inst.FontFace = FACE_REG
 	end
 	if props.Parent then
 		inst.Parent = props.Parent
@@ -817,16 +825,20 @@ function Window:_themeProp(inst: Instance, prop: string, key: string)
 	end)
 end
 
+function Window:_flowSequence(): ColorSequence
+	local theme = self.Theme
+	local phase = os.clock() * (self.FlowSpeed or 0.3)
+	local keys = {}
+	for i = 0, 6 do
+		local t = i / 6
+		keys[i + 1] = ColorSequenceKeypoint.new(t, themeColor(theme, FLOW_KEY, phase - t * 0.5))
+	end
+	return ColorSequence.new(keys)
+end
+
 function Window:_gradient(parent: Instance, rotation: number?): any
-	local grad = create("UIGradient", { Rotation = rotation or 0, Parent = parent })
-	self:_bind(function(theme)
-		local mid = theme.Mid or theme.Accent:Lerp(theme.Accent2, 0.5)
-		grad.Color = ColorSequence.new({
-			ColorSequenceKeypoint.new(0, theme.Accent),
-			ColorSequenceKeypoint.new(0.5, mid),
-			ColorSequenceKeypoint.new(1, theme.Accent2),
-		})
-	end)
+	local grad = create("UIGradient", { Rotation = rotation or 0, Color = self:_flowSequence(), Parent = parent })
+	self._gradients[grad] = true
 	return grad
 end
 
@@ -1469,6 +1481,9 @@ function Window:_selectTab(tab: any)
 		self.SearchBox.Text = "" -- сработает _applySearch("")
 	end
 	self:_refreshTabs(true)
+	local pop = tab.Icon:FindFirstChildOfClass("UIScale") or create("UIScale", { Parent = tab.Icon })
+	pop.Scale = 0.6
+	tween(pop, 0.35, { Scale = 1 }, Enum.EasingStyle.Back)
 	self:_show(tab.Page)
 	tab.Page.CanvasPosition = Vector2.zero
 end
@@ -1577,10 +1592,7 @@ end
 
 function Window:_button(parent: Instance, text: string, pos: UDim2, anchor: Vector2, size: UDim2): any
 	local btn = create("TextButton", {
-		Text = text,
-		Font = FONT_BOLD,
-		TextSize = self.M.btnText,
-		TextColor3 = WHITE,
+		Text = "",
 		AutoButtonColor = false,
 		BorderSizePixel = 0,
 		BackgroundColor3 = WHITE,
@@ -1591,6 +1603,16 @@ function Window:_button(parent: Instance, text: string, pos: UDim2, anchor: Vect
 	})
 	corner(btn, 6)
 	self:_gradient(btn, 0)
+	create("TextLabel", {
+		BackgroundTransparency = 1,
+		Text = text,
+		Font = FONT_BOLD,
+		TextSize = self.M.btnText,
+		TextColor3 = WHITE,
+		Size = UDim2.fromScale(1, 1),
+		Parent = btn,
+	})
+	local scale = create("UIScale", { Parent = btn })
 
 	local hover = false
 	local function paint()
@@ -1602,8 +1624,14 @@ function Window:_button(parent: Instance, text: string, pos: UDim2, anchor: Vect
 	end)
 	btn.MouseButton1Down:Connect(function()
 		tween(btn, 0.06, { BackgroundTransparency = 0.35 })
+		tween(scale, 0.08, { Scale = 0.94 })
 	end)
-	btn.MouseButton1Up:Connect(paint)
+	local function release()
+		paint()
+		tween(scale, 0.25, { Scale = 1 }, Enum.EasingStyle.Back)
+	end
+	btn.MouseButton1Up:Connect(release)
+	btn.MouseLeave:Connect(release)
 	return btn
 end
 
@@ -1751,6 +1779,19 @@ function Window:_createModule(tab: any, cfg: ModuleConfig): any
 	mod.ClipIcon = clipIcon
 	mod.BindLabel = bindLabel
 	mod.FillGradient = fillGradient
+
+	local cardScale = create("UIScale", { Parent = card })
+	local function unpress()
+		tween(cardScale, 0.25, { Scale = 1 }, Enum.EasingStyle.Back)
+	end
+	card.MouseButton1Down:Connect(function()
+		tween(cardScale, 0.08, { Scale = 0.97 })
+	end)
+	card.MouseButton1Up:Connect(unpress)
+	card.MouseLeave:Connect(unpress)
+	bindHover({ card, gear, clip }, function(hover)
+		tween(row, 0.2, { Position = UDim2.fromOffset(M.cardPad + (hover and 3 or 0), M.rowY) })
+	end)
 
 	card.MouseButton1Click:Connect(function()
 		mod:Toggle()
@@ -2217,6 +2258,7 @@ function Module:AddToggle(cfg: { Name: string, Default: boolean?, Callback: ((bo
 	win:_label(row, {
 		Text = cfg.Name,
 		TextSize = M.optText,
+		Font = FONT_MED,
 		TextWrapped = true,
 		Position = UDim2.fromOffset(2, 0),
 		Size = UDim2.new(1, -(M.trackW + 14), 1, 0),
@@ -2245,7 +2287,9 @@ function Module:AddToggle(cfg: { Name: string, Default: boolean?, Callback: ((bo
 		local pos = on and UDim2.new(1, -(M.knob + 3), 0.5, 0) or UDim2.new(0, 3, 0.5, 0)
 		if animate then
 			tween(track, 0.15, { BackgroundColor3 = color })
-			tween(knob, 0.15, { Position = pos })
+			tween(knob, 0.25, { Position = pos }, Enum.EasingStyle.Back)
+			knob.Size = UDim2.fromOffset(M.knob + 6, M.knob - 2)
+			tween(knob, 0.25, { Size = UDim2.fromOffset(M.knob, M.knob) })
 		else
 			track.BackgroundColor3 = color
 			knob.Position = pos
@@ -2307,6 +2351,7 @@ function Module:AddSlider(cfg: { Name: string, Min: number?, Max: number?, Defau
 	win:_label(row, {
 		Text = cfg.Name,
 		TextSize = M.optText,
+		Font = FONT_MED,
 		Position = UDim2.fromOffset(2, M.sliderLabelY),
 		Size = UDim2.new(0.6, -2, 0, M.sliderLabelH),
 	})
@@ -2314,6 +2359,7 @@ function Module:AddSlider(cfg: { Name: string, Min: number?, Max: number?, Defau
 		Text = "",
 		TextXAlignment = Enum.TextXAlignment.Right,
 		TextSize = M.optText,
+		Font = FONT_MED,
 		Position = UDim2.new(0.6, 0, 0, M.sliderLabelY),
 		Size = UDim2.new(0.4, -2, 0, M.sliderLabelH),
 	}, "SubText")
@@ -2441,12 +2487,14 @@ function Module:AddDropdown(cfg: { Name: string, Options: { string }, Default: s
 	win:_label(header, {
 		Text = cfg.Name,
 		TextSize = M.ddLabel,
+		Font = FONT_MED,
 		Position = UDim2.fromOffset(14, 0),
 		Size = UDim2.new(0.5, -14, 1, 0),
 	})
 	local valueLbl = win:_label(header, {
 		Text = "",
 		TextSize = M.ddLabel,
+		Font = FONT_MED,
 		TextXAlignment = Enum.TextXAlignment.Right,
 		Position = UDim2.new(0.5, 0, 0, 0),
 		Size = UDim2.new(0.5, -34, 1, 0),
@@ -2660,14 +2708,64 @@ end
 ----------------------------------------------------------------------
 -- Файлы есть только там, где среда даёт writefile/readfile/isfile. В Studio конфиги живут до перезахода.
 local CONFIG_FILE = "CelestialConfigs.json"
-local hasFiles = type(writefile) == "function" and type(readfile) == "function" and type(isfile) == "function"
+local DEFAULT_FILE = "default.js" -- внутри обычный JSON
+local hasFiles = type(writefile) == "function" and type(readfile) == "function"
+
+local function fileExists(path: string): boolean
+	if type(isfile) == "function" then
+		return isfile(path)
+	end
+	return (pcall(readfile, path))
+end
+
+function Window:_autoSave()
+	if not self._autoSaving then
+		return
+	end
+	local ok, err = pcall(function()
+		local json = HttpService:JSONEncode(self:GetConfig())
+		if json ~= self._lastSaved then
+			writefile(DEFAULT_FILE, json)
+			self._lastSaved = json
+		end
+	end)
+	if not ok then
+		warn("[CelestialLib] автосохранение: " .. tostring(err))
+	end
+end
+
+-- Вызывать ПОСЛЕ создания всех модулей: грузит default.js и дальше сам пишет в него изменения.
+function Window:StartAutoSave(): (boolean, string?)
+	if not hasFiles then
+		return false, "executor не даёт writefile/readfile"
+	end
+	local ok, err = pcall(function()
+		if fileExists(DEFAULT_FILE) then
+			local applied, reason = self:LoadConfig(HttpService:JSONDecode(readfile(DEFAULT_FILE)))
+			assert(applied, reason)
+		else
+			writefile(DEFAULT_FILE, HttpService:JSONEncode(self:GetConfig()))
+		end
+	end)
+	if not ok then
+		return false, tostring(err) -- битый файл не перезаписываем
+	end
+	self._autoSaving = true
+	task.spawn(function()
+		while self._autoSaving and self.Gui.Parent do
+			self:_autoSave()
+			task.wait(2)
+		end
+	end)
+	return true, nil
+end
 
 function Window:_loadStore(): (boolean, string?)
 	if not hasFiles then
 		return false, "файлы недоступны: конфиги пропадут после перезахода"
 	end
 	local ok, result = pcall(function()
-		if not isfile(CONFIG_FILE) then
+		if not fileExists(CONFIG_FILE) then
 			return {}
 		end
 		return HttpService:JSONDecode(readfile(CONFIG_FILE))
@@ -3112,6 +3210,8 @@ function Window:Notify(title: string, text: string?, duration: number?, kind: st
 end
 
 function Window:Destroy()
+	self:_autoSave()
+	self._autoSaving = false
 	for sub in pairs(self._colorSubs) do
 		sub.alive = false
 		if sub.destroyConn then
@@ -3343,24 +3443,6 @@ function Window:_build(config: WindowConfig, player: Player)
 		Parent = sideHeader,
 	})
 	self._titleLabel = titleLabel
-
-	-- Анимация заголовка: на телефоне по умолчанию выключена (каждый кадр + батарея).
-	local animateTitle = config.AnimatedTitle
-	if animateTitle == nil then
-		animateTitle = not mobile
-	end
-	if animateTitle then
-		table.insert(self._conns, RunService.RenderStepped:Connect(function()
-			if not main.Visible then
-				return
-			end
-			local t = self.Theme
-			local mid = t.Mid or t.Accent:Lerp(t.Accent2, 0.5)
-			local c = triBlend(t.Accent, mid, t.Accent2, (os.clock() * 0.3) % 1)
-			-- тёмные оттенки подсветляем, чтобы заголовок читался на тёмном фоне
-			titleLabel.TextColor3 = c:Lerp(WHITE, math.clamp(0.55 - lum(c), 0, 0.5))
-		end))
-	end
 
 	-- Телефон: плавающая кнопка открытия меню (вместо ToggleKey). Касание — открыть, перетащить — переместить.
 	if mobile then
@@ -3667,6 +3749,7 @@ function Celestial.new(config: WindowConfig?): any
 	self.Modules = {}
 	self.SavedConfigs = {}
 	self._extras = {}
+	self._gradients = {}
 	self.ThemeList = {}
 	for _, theme in ipairs(Celestial.Themes) do
 		table.insert(self.ThemeList, theme)
@@ -3702,6 +3785,24 @@ function Celestial.new(config: WindowConfig?): any
 	self._searching = false
 
 	self:_build(config, player)
+
+	table.insert(self._conns, RunService.RenderStepped:Connect(function()
+		if not self.Main.Visible then
+			return
+		end
+		local sequence = self:_flowSequence()
+		local dead = {}
+		for grad in pairs(self._gradients) do
+			if grad.Parent then
+				grad.Color = sequence
+			else
+				table.insert(dead, grad)
+			end
+		end
+		for _, grad in ipairs(dead) do
+			self._gradients[grad] = nil
+		end
+	end))
 	return self
 end
 
