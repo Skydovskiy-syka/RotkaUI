@@ -2156,7 +2156,7 @@ function Module:_applyPanel()
 			self:_resizePanel()
 		elseif not self._panelPlaced then
 			self._panelPlaced = true
-			local mp = win.Main.AbsolutePosition
+			local mp = win.Main.AbsolutePosition - win.Gui.AbsolutePosition
 			local ms = win.Main.AbsoluteSize
 			local x = mp.X - 236 * win._baseScale - 12
 			if x < 8 then
@@ -2658,6 +2658,53 @@ end
 ----------------------------------------------------------------------
 -- Window: вкладка Configs (в памяти + экспорт/импорт JSON)
 ----------------------------------------------------------------------
+-- Файлы есть только там, где среда даёт writefile/readfile/isfile. В Studio конфиги живут до перезахода.
+local CONFIG_FILE = "CelestialConfigs.json"
+local hasFiles = type(writefile) == "function" and type(readfile) == "function" and type(isfile) == "function"
+
+function Window:_loadStore(): (boolean, string?)
+	if not hasFiles then
+		return false, "файлы недоступны: конфиги пропадут после перезахода"
+	end
+	local ok, result = pcall(function()
+		if not isfile(CONFIG_FILE) then
+			return {}
+		end
+		return HttpService:JSONDecode(readfile(CONFIG_FILE))
+	end)
+	if not ok or type(result) ~= "table" then
+		self._storeBroken = true -- битый файл не перезаписываем
+		return false, "не удалось прочитать " .. CONFIG_FILE
+	end
+	for name, data in pairs(result) do
+		if type(name) == "string" and type(data) == "table" then
+			self.SavedConfigs[name] = data
+		end
+	end
+	return true, nil
+end
+
+function Window:_saveStore(): (boolean, string?)
+	if not hasFiles then
+		return false, "только до перезахода"
+	end
+	if self._storeBroken then
+		return false, "файл повреждён, на диск не пишу"
+	end
+	local ok, err = pcall(function()
+		writefile(CONFIG_FILE, HttpService:JSONEncode(self.SavedConfigs))
+	end)
+	if not ok then
+		return false, tostring(err)
+	end
+	return true, nil
+end
+
+-- Свои данные скрипта в конфиге (например, позиции HUD)
+function Window:RegisterConfig(key: string, get: () -> any, set: (any) -> ())
+	self._extras[key] = { get = get, set = set }
+end
+
 function Window:_buildConfigs(page: any)
 	local M = self.M
 	local mobile = self.IsMobile
@@ -2781,7 +2828,8 @@ function Window:_buildConfigs(page: any)
 			end)
 			delBtn.MouseButton1Click:Connect(function()
 				self.SavedConfigs[name] = nil
-				setStatus("Удалён: " .. name)
+				local ok, err = self:_saveStore()
+				setStatus(ok and ("Удалён: " .. name) or ("Удалён из памяти: " .. tostring(err)))
 				renderList()
 			end)
 		end
@@ -2795,7 +2843,8 @@ function Window:_buildConfigs(page: any)
 		end
 		self.SavedConfigs[name] = self:GetConfig()
 		nameBox.Text = ""
-		setStatus("Сохранён: " .. name)
+		local ok, err = self:_saveStore()
+		setStatus(ok and ("Сохранён: " .. name) or ("Сохранён в памяти: " .. tostring(err)))
 		renderList()
 	end
 	saveBtn.MouseButton1Click:Connect(saveCurrent)
@@ -2825,6 +2874,10 @@ function Window:_buildConfigs(page: any)
 		setStatus(applied and "Конфиг применён" or ("Ошибка: " .. tostring(err)))
 	end)
 
+	local loaded, loadErr = self:_loadStore()
+	if not loaded then
+		setStatus(tostring(loadErr))
+	end
 	renderList()
 end
 
@@ -2841,6 +2894,10 @@ function Window:GetConfig(): { [string]: any }
 			pinned = (mod.Pinned == true),
 			options = opts,
 		}
+	end
+	data.extra = {}
+	for key, extra in pairs(self._extras) do
+		data.extra[key] = extra.get()
 	end
 	return data
 end
@@ -2870,6 +2927,16 @@ function Window:LoadConfig(data: any): (boolean, string?)
 			end
 			if type(saved.pinned) == "boolean" then
 				mod:SetPinned(saved.pinned) -- на ПК ничего не делает
+			end
+		end
+	end
+	if type(data.extra) == "table" then
+		for key, extra in pairs(self._extras) do
+			if data.extra[key] ~= nil then
+				local ok, err = pcall(extra.set, data.extra[key])
+				if not ok then
+					return false, tostring(err)
+				end
 			end
 		end
 	end
@@ -3080,6 +3147,11 @@ function makeDraggable(win: any, handle: GuiObject, target: GuiObject)
 		trackDrag(input, function(i)
 			local d = i.Position - startInput
 			target.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+			local rel = target.AbsolutePosition - win.Gui.AbsolutePosition
+			local area, size = win.Gui.AbsoluteSize, target.AbsoluteSize
+			local fixX = math.clamp(rel.X, 0, math.max(0, area.X - size.X)) - rel.X
+			local fixY = math.clamp(rel.Y, 0, math.max(0, area.Y - size.Y)) - rel.Y
+			target.Position += UDim2.fromOffset(fixX, fixY)
 		end)
 	end)
 end
@@ -3594,6 +3666,7 @@ function Celestial.new(config: WindowConfig?): any
 	self.Tabs = {}
 	self.Modules = {}
 	self.SavedConfigs = {}
+	self._extras = {}
 	self.ThemeList = {}
 	for _, theme in ipairs(Celestial.Themes) do
 		table.insert(self.ThemeList, theme)
