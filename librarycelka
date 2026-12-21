@@ -181,7 +181,7 @@ local FONT_BOLD = Enum.Font.GothamBold
 local FONT_MED = Enum.Font.GothamMedium
 local MONTSERRAT = "rbxasset://fonts/families/Montserrat.json"
 local FACE_BOLD = Font.new(MONTSERRAT, Enum.FontWeight.Bold)
-local FACE_REG = Font.new(MONTSERRAT, Enum.FontWeight.Regular)
+local FACE_REG = Font.new(MONTSERRAT, Enum.FontWeight.Bold)
 local makeDraggable -- определяется ниже (нужен и Window, и Module)
 
 -- Телефон/планшет без мыши: hover там «залипает», поэтому hover-анимации выключаем.
