@@ -122,6 +122,8 @@
 		win:GetConfig() / win:LoadConfig(data)
 		win:SetLogo("rbxassetid://123456") -- логотип слева вверху (или Logo = "..." в Celestial.new)
 		win:Notify("Заголовок", "Текст", 3)   -- всплывающее уведомление
+		win:AddGlow(frame, { Radius = 8, Spread = 11, Opacity = 0.5 }) -- свечение; win:SetGlow(false) выключает все
+		Celestial.SetImage(imageLabel, "ESP_Glow")   -- картинка с запасной текстурой
 		win:SetVisible(true) / win:Toggle() / win:Destroy()
 
 	Иконки: основному файлу их задавать НЕ нужно — всё, что не задано, берётся из самой библиотеки.
@@ -1690,6 +1692,7 @@ function Window:_createModule(tab: any, cfg: ModuleConfig): any
 
 	local card, fill, stroke = self:_makeCard(tab.Page, order)
 	card.Name = cfg.Name
+	mod._glow = self:AddGlow(card, { Radius = 8, Spread = 9, Opacity = 0.5, Alpha = 0 })
 	local fillGradient = self:_gradient(fill, (order % 2 == 0) and 195 or 15)
 
 	-- верхняя строка: имя + шестерёнка + бинд (на телефоне бинд = «закрепить»)
@@ -1844,6 +1847,9 @@ end
 function Module:_refresh(animate: boolean)
 	local on = self.Enabled
 	local hover = (self._hover == true)
+	if self._glow then
+		self._glow:Set(on and 1 or 0, not animate)
+	end
 	local fillT = on and 0 or (hover and 0.93 or 1)
 	local strokeT = on and 1 or 0
 	local strokeC = (hover and not on) and rgb(78, 78, 78) or self.Window.Theme.Stroke
@@ -3138,75 +3144,280 @@ function Window:SetLogo(assetId: (string | boolean)?)
 	end
 end
 
+----------------------------------------------------------------------
+-- Картинки с запасным вариантом: если ID не грузится, рисуем текстуру кодом
+----------------------------------------------------------------------
+local AssetService = game:GetService("AssetService")
+local ContentProvider = game:GetService("ContentProvider")
+local TextService = game:GetService("TextService")
+
+local contentCache = {}
+local function makeContent(key: string, side: number, alphaAt: (number, number) -> number): any
+	if contentCache[key] == nil then
+		local ok, content = pcall(function()
+			local image = AssetService:CreateEditableImage({ Size = Vector2.new(side, side) })
+			local pixels = buffer.create(side * side * 4)
+			for y = 0, side - 1 do
+				for x = 0, side - 1 do
+					local a = math.floor(math.clamp(alphaAt(x, y), 0, 1) * 255 + 0.5)
+					buffer.writeu32(pixels, (y * side + x) * 4, 0x00FFFFFF + a * 0x1000000)
+				end
+			end
+			image:WritePixelsBuffer(Vector2.zero, Vector2.new(side, side), pixels)
+			return Content.fromObject(image)
+		end)
+		contentCache[key] = ok and content or false
+	end
+	return contentCache[key]
+end
+
+local function fallbackImage(name: string): any
+	local ring = string.find(name, "^JumpCircle") ~= nil or name == "ESP_Marker"
+	return makeContent(ring and "ring" or "dot", 64, function(x, y)
+		local d = math.sqrt((x - 31.5) ^ 2 + (y - 31.5) ^ 2) / 31.5
+		if ring then
+			return 1 - math.abs(d - 0.8) / 0.12
+		end
+		return math.max(0, 1 - d) ^ 2
+	end)
+end
+
+-- name = ключ из Celestial.Assets
+function Celestial.SetImage(label: any, name: string)
+	local id = Celestial.Assets[name] or name
+	label.Image = id
+	task.spawn(function()
+		pcall(ContentProvider.PreloadAsync, ContentProvider, { id }, function(_, status)
+			if status == Enum.AssetFetchStatus.Failure and label.Parent and label.Image == id then
+				local content = fallbackImage(name)
+				if content then
+					pcall(function()
+						label.ImageContent = content
+					end)
+				end
+			end
+		end)
+	end)
+end
+
+----------------------------------------------------------------------
+-- Свечение (из CelestialLib): мягкий ореол с переливом темы. Внутри пустой,
+-- поэтому его можно класть прямо дочерним объектом в панель.
+----------------------------------------------------------------------
+local function glowSlice(spread: number, round: number): any
+	local side = (spread + round) * 2 + 2
+	return makeContent("glow" .. spread .. "_" .. round, side, function(x, y)
+		local half = side / 2 - spread
+		local qx = math.abs(x + 0.5 - side / 2) - half + round
+		local qy = math.abs(y + 0.5 - side / 2) - half + round
+		local d = math.sqrt(math.max(qx, 0) ^ 2 + math.max(qy, 0) ^ 2) + math.min(math.max(qx, qy), 0) - round
+		if d <= -1 then
+			return 0
+		end
+		return math.clamp(1 - math.max(d, 0) / spread, 0, 1) ^ 2
+	end)
+end
+
+-- opts: Radius, Spread, Opacity (0..1), Alpha (стартовый множитель), Flow = false для своего цвета
+function Window:AddGlow(target: GuiObject, opts: { [string]: any }?): any
+	local o = opts or {}
+	local radius, spread = o.Radius or 8, o.Spread or 11
+	local handle = { alpha = o.Alpha or 1, goal = o.Alpha or 1, opacity = o.Opacity or 0.5, flow = o.Flow ~= false, parts = {} }
+
+	local function add(obj, prop, colorProp, weight, holder)
+		local gradient = handle.flow and create("UIGradient", { Parent = obj }) or nil
+		table.insert(handle.parts, { obj = obj, prop = prop, colorProp = colorProp, weight = weight, holder = holder, gradient = gradient })
+	end
+
+	local content = glowSlice(spread, radius)
+	if content then
+		local label = create("ImageLabel", {
+			Name = "Glow",
+			BackgroundTransparency = 1,
+			Position = UDim2.fromOffset(-spread, -spread),
+			Size = UDim2.new(1, spread * 2, 1, spread * 2),
+			ScaleType = Enum.ScaleType.Slice,
+			SliceCenter = Rect.new(spread + radius, spread + radius, spread + radius + 2, spread + radius + 2),
+			ImageTransparency = 1,
+			ZIndex = 0,
+			Parent = target,
+		})
+		if pcall(function()
+			label.ImageContent = content
+		end) then
+			add(label, "ImageTransparency", "ImageColor3", 1, label)
+		else
+			label:Destroy()
+		end
+	end
+	if #handle.parts == 0 then
+		-- EditableImage выключен в этой игре: ореол из тонких колец
+		for i = 0, spread - 2 do
+			local ring = create("Frame", {
+				Name = "Glow",
+				BackgroundTransparency = 1,
+				Position = UDim2.fromOffset(-i, -i),
+				Size = UDim2.new(1, i * 2, 1, i * 2),
+				ZIndex = 0,
+				Parent = target,
+			})
+			corner(ring, radius + i)
+			local stroke = create("UIStroke", { Thickness = 1.25, Color = WHITE, Transparency = 1, Parent = ring })
+			add(stroke, "Transparency", "Color", 0.65 * (1 - i / spread) ^ 2, ring)
+		end
+	end
+
+	function handle:Set(alpha: number, instant: boolean?)
+		self.goal = alpha
+		if instant then
+			self.alpha = alpha
+		end
+	end
+	function handle:Color(color: Color3)
+		for _, p in ipairs(self.parts) do
+			p.obj[p.colorProp] = color
+		end
+	end
+	function handle:Destroy()
+		for _, p in ipairs(self.parts) do
+			p.holder:Destroy()
+		end
+		self.dead = true
+	end
+
+	self._glows[handle] = true
+	if not self._glowConn then
+		self._glowConn = RunService.RenderStepped:Connect(function(dt)
+			local sequence = self:_flowSequence()
+			local rotation = (os.clock() * 35) % 360
+			for glow in pairs(self._glows) do
+				local first = glow.parts[1]
+				if glow.dead or not first or not first.holder.Parent then
+					self._glows[glow] = nil
+					continue
+				end
+				glow.alpha += (glow.goal - glow.alpha) * math.min(1, dt * 12)
+				local a = self.GlowEnabled and glow.alpha or 0
+				for _, p in ipairs(glow.parts) do
+					p.holder.Visible = a > 0.01
+					p.obj[p.prop] = 1 - math.clamp(glow.opacity * p.weight * a, 0, 1)
+					if p.gradient and a > 0.01 then
+						p.gradient.Color = sequence
+						p.gradient.Rotation = rotation
+					end
+				end
+			end
+		end)
+		table.insert(self._conns, self._glowConn)
+	end
+	return handle
+end
+
+function Window:SetGlow(state: boolean)
+	self.GlowEnabled = state == true
+end
+
+----------------------------------------------------------------------
+-- Уведомления в стиле CelestialLib: иконка, полоса времени, свечение, стопка
+----------------------------------------------------------------------
+local function textWidth(str: string, size: number): number
+	return TextService:GetTextSize(str, size, Enum.Font.GothamBold, Vector2.new(10000, 100)).X * 1.08
+end
+
 function Window:Notify(title: string, text: string?, duration: number?, kind: string?)
-	local M = self.M
+	local notes = self._notes
+	if #notes >= 5 then
+		table.remove(notes, 1).frame:Destroy()
+	end
+	local heading, body = tostring(title), text and tostring(text) or ""
 	local iconId = notifyIcon(kind)
-	local textX = iconId and 46 or 20
-	local slot = create("Frame", {
+	local textX = iconId and 40 or 12
+	local width = math.clamp(math.ceil(math.max(textWidth(heading, 14), textWidth(body, 12))) + textX + 14, 190, 320)
+	local height = body ~= "" and 46 or 34
+
+	local frame = create("Frame", {
 		BackgroundTransparency = 1,
-		ClipsDescendants = true,
-		Size = UDim2.new(1, 0, 0, M.toastH),
+		Size = UDim2.fromOffset(width, height),
+		Position = UDim2.fromOffset(5000, 0),
 		Parent = self._toasts,
 	})
-	local toast = create("Frame", {
-		BorderSizePixel = 0,
-		Position = UDim2.new(1, 24, 0, 0),
-		Size = UDim2.fromScale(1, 1),
-		Parent = slot,
-	})
-	corner(toast, 10)
-	self:_themeProp(toast, "BackgroundColor3", "Background")
-	local st = create("UIStroke", { Thickness = 1, Parent = toast })
-	self:_themeProp(st, "Color", "Stroke")
-	local bar = create("Frame", {
-		BackgroundColor3 = WHITE,
-		BorderSizePixel = 0,
-		Position = UDim2.fromOffset(8, 10),
-		Size = UDim2.new(0, 3, 1, -20),
-		Parent = toast,
-	})
-	corner(bar, 2)
-	self:_gradient(bar, 90)
+	local glow = self:AddGlow(frame, { Radius = 7, Spread = 11, Opacity = 0.44 })
+	local bg = create("Frame", { BackgroundColor3 = rgb(10, 10, 12), BorderSizePixel = 0, Size = UDim2.fromScale(1, 1), ZIndex = 1, Parent = frame })
+	corner(bg, 7)
+	local stroke = create("UIStroke", { Thickness = 1, Transparency = 0.45, Parent = bg })
+	self:_themeProp(stroke, "Color", "Accent")
 	if iconId then
 		create("ImageLabel", {
 			BackgroundTransparency = 1,
 			Image = iconId,
-			AnchorPoint = Vector2.new(0, 0.5),
-			Position = UDim2.new(0, 18, 0.5, 0),
-			Size = UDim2.fromOffset(22, 22),
-			Parent = toast,
+			Position = UDim2.fromOffset(11, (height - 20) / 2),
+			Size = UDim2.fromOffset(20, 20),
+			Parent = bg,
 		})
 	end
-	self:_label(toast, {
-		Text = tostring(title),
-		TextSize = M.toastTitle,
-		Position = UDim2.fromOffset(textX, 8),
-		Size = UDim2.new(1, -(textX + 8), 0, 18),
+	self:_label(bg, {
+		Text = heading,
+		TextSize = 14,
+		Position = UDim2.fromOffset(textX, body ~= "" and 6 or 8),
+		Size = UDim2.new(1, -(textX + 8), 0, 17),
 		TextTruncate = Enum.TextTruncate.AtEnd,
 	})
-	if text then
-		self:_label(toast, {
-			Text = tostring(text),
+	if body ~= "" then
+		self:_label(bg, {
+			Text = body,
 			Font = FONT_MED,
-			TextSize = M.toastBody,
-			Position = UDim2.fromOffset(textX, M.toastBodyY),
-			Size = UDim2.new(1, -(textX + 8), 0, M.toastBodyH),
-			TextWrapped = true,
-			TextYAlignment = Enum.TextYAlignment.Top,
+			TextSize = 12,
+			Position = UDim2.fromOffset(textX, 23),
+			Size = UDim2.new(1, -(textX + 8), 0, 15),
 			TextTruncate = Enum.TextTruncate.AtEnd,
 		}, "SubText")
 	end
+	local bar = create("Frame", {
+		BackgroundColor3 = WHITE,
+		BorderSizePixel = 0,
+		Position = UDim2.new(0, 9, 1, -3),
+		Size = UDim2.new(1, -18, 0, 2),
+		Parent = bg,
+	})
+	corner(bar, 1)
+	self:_gradient(bar, 0)
 
-	tween(toast, 0.4, { Position = UDim2.new(0, 0, 0, 0) }, Enum.EasingStyle.Quint)
-	task.delay(duration or 3, function()
-		if not slot.Parent then
-			return
+	table.insert(notes, { frame = frame, glow = glow, bar = bar, width = width, height = height, t = 0, born = os.clock(), life = duration or 2.5 })
+	if self._noteConn then
+		return
+	end
+	self._noteConn = RunService.RenderStepped:Connect(function(dt)
+		local mobile = self.IsMobile
+		local y = 0
+		local sequence = self:_flowSequence()
+		for i = #notes, 1, -1 do
+			local n = notes[i]
+			local age = os.clock() - n.born
+			n.t = math.clamp(n.t + (age < n.life and dt or -dt) / 0.3, 0, 1)
+			if age >= n.life and n.t <= 0 then
+				n.frame:Destroy()
+				table.remove(notes, i)
+				continue
+			end
+			local e = 1 - (1 - n.t) ^ 3
+			if mobile then
+				n.frame.AnchorPoint = Vector2.new(0.5, 0)
+				n.frame.Position = UDim2.new(0.5, 0, 0, y - (1 - e) * (n.height + 30))
+				y += (n.height + 8) * e
+			else
+				n.frame.AnchorPoint = Vector2.new(1, 1)
+				n.frame.Position = UDim2.new(1, (1 - e) * (n.width + 40), 1, -y)
+				y += (n.height + 8) * e
+			end
+			n.glow:Set(e, true)
+			n.bar.Size = UDim2.new(math.clamp(1 - age / n.life, 0, 1), -18 * math.clamp(1 - age / n.life, 0, 1), 0, 2)
+			local g = n.bar:FindFirstChildOfClass("UIGradient")
+			if g then
+				g.Color = sequence
+			end
 		end
-		local out = tween(toast, 0.3, { Position = UDim2.new(1, 24, 0, 0) }, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
-		out.Completed:Once(function()
-			slot:Destroy()
-		end)
 	end)
+	table.insert(self._conns, self._noteConn)
 end
 
 function Window:Destroy()
@@ -3283,27 +3494,21 @@ function Window:_build(config: WindowConfig, player: Player)
 		ResetOnSpawn = false,
 		IgnoreGuiInset = not mobile,
 		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
-		DisplayOrder = 9999,
+		DisplayOrder = 100,
 		Parent = parent,
 	})
 	self.Gui = gui
 
-	-- Уведомления: на ПК справа сверху, на телефоне по центру сверху (справа кнопка-открывалка).
-	local toasts = create("Frame", {
+	-- Уведомления: на ПК справа снизу стопкой вверх, на телефоне по центру сверху.
+	self._toasts = create("Frame", {
 		Name = "Toasts",
 		BackgroundTransparency = 1,
-		AnchorPoint = mobile and Vector2.new(0.5, 0) or Vector2.new(1, 0),
-		Position = mobile and UDim2.new(0.5, 0, 0, M.toastEdge) or UDim2.new(1, -M.toastEdge, 0, M.toastEdge),
-		Size = mobile and UDim2.new(1, -2 * M.toastEdge, 0, 0) or UDim2.fromOffset(270, 0),
-		AutomaticSize = Enum.AutomaticSize.Y,
+		AnchorPoint = mobile and Vector2.new(0.5, 0) or Vector2.new(1, 1),
+		Position = mobile and UDim2.new(0.5, 0, 0, M.toastEdge) or UDim2.new(1, -M.toastEdge, 1, -M.toastEdge),
+		Size = UDim2.fromOffset(320, 0),
 		ZIndex = 10000,
 		Parent = gui,
 	})
-	if mobile then
-		create("UISizeConstraint", { MaxSize = Vector2.new(320, math.huge), Parent = toasts })
-	end
-	create("UIListLayout", { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder, Parent = toasts })
-	self._toasts = toasts
 
 	-- Блюр: на ПК включён по умолчанию, на телефоне выключен (тяжело для GPU).
 	local wantBlur
@@ -3391,6 +3596,7 @@ function Window:_build(config: WindowConfig, player: Player)
 	})
 	self._logoFrame = logo
 	corner(logo, 12)
+	self:AddGlow(logo, { Radius = 12, Spread = 8, Opacity = 0.35 })
 	local logoImg = create("ImageLabel", {
 		BackgroundTransparency = 1,
 		ScaleType = Enum.ScaleType.Fit,
@@ -3781,6 +3987,9 @@ function Celestial.new(config: WindowConfig?): any
 	self._sections = {}
 	self._sectionCount = 0
 	self._moduleCounter = 0
+	self._glows = {}
+	self._notes = {}
+	self.GlowEnabled = true
 	self._visible = false
 	self._searching = false
 
