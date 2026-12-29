@@ -1,0 +1,2231 @@
+--!nocheck
+--[[
+	DropdownUI.lua: порт Dropdown ClickGUI (Java, wtf.season.ui.dropdown) на Luau.
+	Файл ничего не создаёт при загрузке, а только возвращает API.
+
+	Все размеры в коде заданы в «исходных единицах» Java (GUI scale 2).
+	1 единица = 2 пикселя Roblox (PX), поэтому на 1920x1080 размеры совпадают с оригиналом.
+]]
+
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+local TextService = game:GetService("TextService")
+local Lighting = game:GetService("Lighting")
+local ContextActionService = game:GetService("ContextActionService")
+
+local PX = 2
+local PANEL_W, PANEL_H, PANEL_GAP = 135, 373.5, 10
+local HEADER_H, MODULE_W, MODULE_H, MODULE_GAP = 27.5, 125, 20, 3.5
+local GUI_NAME = "DropdownUI"
+local WHEEL_ACTION = "DropdownUI_Wheel"
+
+local rgb = Color3.fromRGB
+
+---------------------------------------------------------------------------
+-- КОНФИГУРАЦИЯ: ассеты, тема, анимации
+---------------------------------------------------------------------------
+
+-- В исходниках нет ни одного Asset ID. Пустая строка = рисуется векторная замена.
+local Assets = {
+	Icons = {
+		ModuleClosed = "", -- глиф "B" из Fonts.icons
+		ModuleOpened = "", -- глиф "C" из Fonts.icons
+	},
+	Cursors = {
+		Hand = "",    -- GLFW HAND
+		ResizeH = "", -- GLFW HRESIZE
+		IBeam = "",   -- GLFW IBEAM
+	},
+}
+
+local DefaultTheme = {
+	Font = Enum.Font.BuilderSans,        -- замена SF Regular
+	FontMedium = Enum.Font.BuilderSansMedium,
+	FontTitle = Enum.Font.BuilderSansBold, -- замена relbold
+	FontScale = 1.15,                    -- MSDF em -> Roblox TextSize
+
+	Accent = rgb(129, 135, 255),
+	Title = rgb(161, 164, 177),
+	Label = rgb(160, 163, 175),
+	White = rgb(255, 255, 255),
+
+	PanelColor = rgb(0, 0, 15),          PanelAlpha = 0.65,
+	HeaderColor = rgb(23, 23, 23),       HeaderAlpha = 0.43,
+	HeaderShade = rgb(17, 17, 17),       HeaderShadeAlpha = 64 / 255,
+	FooterColor = rgb(23, 23, 23),       FooterAlpha = 0.33,
+	SeparatorA = rgb(24, 24, 30),        SeparatorB = rgb(32, 34, 40),
+	TitleGlowAlpha = 0.07,
+
+	ModuleColor = rgb(9, 9, 19),         -- (5,5,20) + (17,17,17) с alpha 0.33
+	ModuleAlpha = 1,
+	Border = rgb(45, 46, 65),
+	BorderHover = rgb(66, 68, 94),       -- микроанимация, в оригинале отсутствует
+	InnerSeparatorA = rgb(42, 44, 50),   InnerSeparatorB = rgb(28, 28, 33),
+
+	Track = rgb(29, 29, 31),
+	KnobOff = rgb(56, 61, 75),
+	KnobOn = rgb(129, 132, 151),
+	SliderTrack = rgb(28, 28, 31),
+	SliderFill = rgb(128, 132, 150),
+
+	BoxColor = rgb(10, 10, 12),
+	Option = rgb(46, 47, 51),
+	OptionSelected = rgb(114, 118, 134),
+	BindBox = rgb(5, 5, 5),
+	InputColor = rgb(0, 0, 0),           InputAlpha = 128 / 255,
+	InputTextAlpha = 64 / 255,
+	StyleCard = rgb(5, 5, 20),
+
+	-- Фон за меню. Blur в Roblox нельзя ограничить панелями, поэтому по умолчанию 0.
+	Backdrop = { Contrast = -1 / 3, Saturation = 0, Brightness = 0, Blur = 0 },
+}
+
+local DefaultAnimations = {
+	Enabled = true,
+	Micro = true, -- hover / press; false = поведение оригинала
+	Open = { 0.25, Enum.EasingStyle.Exponential },
+	Expand = { 0.2, Enum.EasingStyle.Circular },
+	Toggle = { 0.2, Enum.EasingStyle.Circular },
+	State = { 0.25, Enum.EasingStyle.Circular },
+	Hover = { 0.12, Enum.EasingStyle.Quad },
+	Press = { 0.18, Enum.EasingStyle.Quad },
+	Color = { 0.15, Enum.EasingStyle.Quad },
+	ScrollSpeed = 10, -- MathUtil.fast(..., 10)
+	SliderSpeed = 20, -- MathUtil.fast(..., 20)
+}
+
+---------------------------------------------------------------------------
+-- УТИЛИТЫ
+---------------------------------------------------------------------------
+
+local function copy(t)
+	local result = {}
+	for k, v in pairs(t) do
+		result[k] = type(v) == "table" and copy(v) or v
+	end
+	return result
+end
+
+local function merge(into, from)
+	for k, v in pairs(from) do
+		if type(v) == "table" and type(into[k]) == "table" and k ~= "Open" and k ~= "Expand"
+			and k ~= "Toggle" and k ~= "State" and k ~= "Hover" and k ~= "Press" and k ~= "Color" then
+			merge(into[k], v)
+		else
+			into[k] = v
+		end
+	end
+end
+
+local function new(class, props, parent)
+	local inst = Instance.new(class)
+	for k, v in pairs(props) do
+		inst[k] = v
+	end
+	inst.Parent = parent
+	return inst
+end
+
+local function frame(parent, x, y, w, h, z, color, transparency)
+	return new("Frame", {
+		Position = UDim2.fromOffset(x * PX, y * PX),
+		Size = UDim2.fromOffset(w * PX, h * PX),
+		ZIndex = z or 1,
+		BorderSizePixel = 0,
+		BackgroundColor3 = color or rgb(255, 255, 255),
+		BackgroundTransparency = transparency or (color and 0 or 1),
+	}, parent)
+end
+
+local function place(obj, x, y, w, h)
+	obj.Position = UDim2.fromOffset(x * PX, y * PX)
+	if w then
+		obj.Size = UDim2.fromOffset(w * PX, h * PX)
+	end
+end
+
+local function corner(obj, radius)
+	return new("UICorner", { CornerRadius = radius and UDim.new(0, radius * PX) or UDim.new(1, 0) }, obj)
+end
+
+local function gradient(obj, a, b, rotation)
+	return new("UIGradient", { Color = ColorSequence.new(a, b), Rotation = rotation or 0 }, obj)
+end
+
+local function alphaGradient(obj, fromTransparency, toTransparency, rotation)
+	return new("UIGradient", {
+		Transparency = NumberSequence.new(fromTransparency, toTransparency),
+		Rotation = rotation or 0,
+	}, obj)
+end
+
+-- circle: диаметр d (так же, как DisplayUtils.drawCircle)
+local function circle(parent, d, z, color)
+	local f = frame(parent, 0, 0, d, d, z, color)
+	f.AnchorPoint = Vector2.new(0.5, 0.5)
+	corner(f)
+	return f
+end
+
+-- Мягкая тень без картинок: стопка полупрозрачных слоёв (замена drawShadow)
+local function glow(parent, cx, cy, w, h, spread, layers, z)
+	local parts = {}
+	for i = 1, layers do
+		local grow = spread * (i - 0.5) / layers
+		local f = frame(parent, 0, 0, w + grow * 2, h + grow * 2, z, rgb(255, 255, 255), 1)
+		f.AnchorPoint = Vector2.new(0.5, 0.5)
+		place(f, cx, cy)
+		corner(f)
+		parts[i] = f
+	end
+	local api = {}
+	function api.paint(color, peak)
+		local transparency = (1 - math.clamp(peak, 0, 0.99)) ^ (1 / layers)
+		for _, f in ipairs(parts) do
+			f.BackgroundColor3 = color
+			f.BackgroundTransparency = transparency
+		end
+	end
+	function api.move(x, y, width, height)
+		for i, f in ipairs(parts) do
+			local grow = spread * (i - 0.5) / layers
+			if width then
+				place(f, x, y, width + grow * 2, height + grow * 2)
+			else
+				place(f, x, y)
+			end
+		end
+	end
+	return api
+end
+
+local function textSize(theme, size)
+	return math.floor(size * PX * theme.FontScale + 0.5)
+end
+
+local function textWidth(theme, text, size, font)
+	local bounds = TextService:GetTextSize(text, textSize(theme, size), font or theme.Font, Vector2.new(10000, 1000))
+	return bounds.X / PX
+end
+
+-- (x, cy): левый/правый край и вертикальный центр строки. align: 0 слева, 0.5 центр, 1 справа
+local function label(parent, theme, text, x, cy, size, z, align, font)
+	align = align or 0
+	return new("TextLabel", {
+		BackgroundTransparency = 1,
+		AnchorPoint = Vector2.new(align, 0.5),
+		Position = UDim2.fromOffset(x * PX, cy * PX),
+		Size = UDim2.fromOffset(300, textSize(theme, size) + 4),
+		Font = font or theme.Font,
+		Text = text,
+		TextSize = textSize(theme, size),
+		TextColor3 = theme.Label,
+		TextXAlignment = align == 0 and Enum.TextXAlignment.Left
+			or (align == 1 and Enum.TextXAlignment.Right or Enum.TextXAlignment.Center),
+		ZIndex = z or 3,
+	}, parent)
+end
+
+local KEY_NAMES = {
+	RightShift = "RSHIFT", LeftShift = "LSHIFT", RightControl = "RCTRL", LeftControl = "LCTRL",
+	RightAlt = "RALT", LeftAlt = "LALT", Return = "ENTER", Backspace = "BACK",
+	Zero = "0", One = "1", Two = "2", Three = "3", Four = "4",
+	Five = "5", Six = "6", Seven = "7", Eight = "8", Nine = "9",
+	MouseButton2 = "MOUSE2", MouseButton3 = "MOUSE3",
+}
+
+local function keyName(key)
+	return KEY_NAMES[key.Name] or string.upper(key.Name)
+end
+
+local function safeCall(callback, ...)
+	if type(callback) ~= "function" then
+		return
+	end
+	task.spawn(function(...)
+		local ok, err = pcall(callback, ...)
+		if not ok then
+			warn("[DropdownUI] ошибка в callback: " .. tostring(err))
+		end
+	end, ...)
+end
+
+local function inside(x, y, rx, ry, rw, rh)
+	return x >= rx and x <= rx + rw and y >= ry and y <= ry + rh
+end
+
+---------------------------------------------------------------------------
+-- ANIMATION ENGINE
+-- Один Heartbeat на всё; отключается, когда анимировать нечего.
+-- У каждого значения свой Motion, поэтому конфликтующих анимаций не бывает.
+---------------------------------------------------------------------------
+
+local Motion = {}
+Motion.__index = Motion
+
+local Animator = {}
+Animator.__index = Animator
+
+function Animator.new(settings)
+	return setmetatable({ settings = settings, active = {}, connection = nil }, Animator)
+end
+
+function Animator:motion(initial, apply)
+	return setmetatable({ engine = self, value = initial, target = initial, apply = apply }, Motion)
+end
+
+function Animator:add(motion)
+	self.active[motion] = true
+	if not self.connection then
+		self.connection = RunService.Heartbeat:Connect(function(dt)
+			self:step(dt)
+		end)
+	end
+end
+
+function Animator:remove(motion)
+	self.active[motion] = nil
+	if self.connection and next(self.active) == nil then
+		self.connection:Disconnect()
+		self.connection = nil
+	end
+end
+
+function Animator:step(dt)
+	local batch = {}
+	for motion in pairs(self.active) do
+		table.insert(batch, motion)
+	end
+	for _, motion in ipairs(batch) do
+		if self.active[motion] then
+			motion:step(dt)
+		end
+	end
+end
+
+function Animator:destroy()
+	if self.connection then
+		self.connection:Disconnect()
+		self.connection = nil
+	end
+	table.clear(self.active)
+end
+
+function Motion:set(value)
+	self.value, self.target = value, value
+	self.engine:remove(self)
+	self.apply(value)
+end
+
+function Motion:to(target, name)
+	if target == self.target and not self.speed then
+		return
+	end
+	local spec = self.engine.settings[name]
+	if not self.engine.settings.Enabled or not spec or spec[1] <= 0 then
+		self:set(target)
+		return
+	end
+	self.from, self.target, self.time, self.speed = self.value, target, 0, nil
+	self.duration, self.style = spec[1], spec[2]
+	self.engine:add(self)
+end
+
+-- экспоненциальное приближение, аналог MathUtil.fast
+function Motion:follow(target, speed)
+	if not self.engine.settings.Enabled then
+		self:set(target)
+		return
+	end
+	self.target, self.speed = target, speed
+	if self.value ~= target then
+		self.engine:add(self)
+	end
+end
+
+function Motion:step(dt)
+	local done
+	if self.speed then
+		self.value += (self.target - self.value) * math.clamp(dt * self.speed, 0, 1)
+		done = math.abs(self.target - self.value) < 0.02
+	else
+		self.time += dt
+		local alpha = math.clamp(self.time / self.duration, 0, 1)
+		local eased = TweenService:GetValue(alpha, self.style, Enum.EasingDirection.Out)
+		self.value = self.from + (self.target - self.from) * eased
+		done = alpha >= 1
+	end
+	if done then
+		self.value = self.target
+		self.engine:remove(self)
+	end
+	self.apply(self.value)
+end
+
+---------------------------------------------------------------------------
+-- COMPONENT SYSTEM
+-- Общий интерфейс: height, press(x, y, button, touch), hover(x, y), paint()
+---------------------------------------------------------------------------
+
+local Component = {}
+Component.__index = Component
+
+local function newType()
+	local class = setmetatable({}, Component)
+	class.__index = class
+	return class
+end
+
+local function newComponent(class, module, options, height)
+	assert(type(options) == "table", "ожидается таблица настроек")
+	assert(type(options.Name) == "string", "у настройки должно быть поле Name")
+	local window = module.window
+	local self = setmetatable({
+		module = module,
+		window = window,
+		theme = window.theme,
+		name = options.Name,
+		callback = options.Callback,
+		visibility = options.Visible,
+		height = height,
+		visible = true,
+		motions = {},
+	}, class)
+	self.frame = frame(module.settingsFrame, 0, 0, MODULE_W, height, 2)
+	self.frame.ClipsDescendants = true
+	return self
+end
+
+function Component:motion(initial, apply)
+	local motion = self.window.animator:motion(initial, apply)
+	table.insert(self.motions, motion)
+	return motion
+end
+
+function Component:finish()
+	table.insert(self.module.components, self)
+	table.insert(self.window.painters, function()
+		self:paint()
+	end)
+	self:paint()
+	self.window:refreshVisibility()
+	return self
+end
+
+function Component:setHeight(height)
+	if self.height ~= height then
+		self.height = height
+		place(self.frame, 0, self.top or 0, MODULE_W, height)
+		self.module:refresh()
+	end
+end
+
+function Component:changed(value, silent)
+	if not silent then
+		safeCall(self.callback, value)
+	end
+	self.window:refreshVisibility()
+end
+
+function Component:SetVisible(value)
+	self.visibility = value
+	self.window:refreshVisibility()
+end
+
+function Component:hover() end
+function Component:paint() end
+function Component:isDragZone()
+	return false
+end
+
+----------------------------------------------------------------- Boolean ---
+local Boolean = newType()
+
+function Boolean.new(module, options)
+	local self = newComponent(Boolean, module, options, 16)
+	local theme = self.theme
+	self.value = options.Default == true
+	self.label = label(self.frame, theme, self.name, 5, 7.5, 6.5)
+	self.trackX = MODULE_W - 15 - 7
+	self.track = frame(self.frame, self.trackX, 4.5, 15, 7, 2, theme.Track)
+	corner(self.track, 3)
+	self.glow = glow(self.frame, self.trackX + 4, 8, 4, 4, 2.5, 4, 3)
+	self.knob = circle(self.frame, 5, 4, theme.KnobOff)
+	self.progress = self:motion(self.value and 1 or 0, function(a)
+		local t = self.theme
+		local x = self.trackX + 4 + 7 * a
+		local color = t.KnobOff:Lerp(t.KnobOn, a)
+		place(self.knob, x, 8)
+		self.knob.BackgroundColor3 = color
+		self.glow.move(x, 8)
+		self.glow.paint(color, 0.5 * a)
+	end)
+	return self:finish()
+end
+
+function Boolean:paint()
+	self.label.TextColor3 = self.theme.Label
+	self.track.BackgroundColor3 = self.theme.Track
+	self.progress.apply(self.progress.value)
+end
+
+function Boolean:press(x, y, _, touch)
+	local pad = touch and 5 or 0
+	if inside(x, y, self.trackX - pad, 4.5 - pad, 15 + pad * 2, 7 + pad * 2) then
+		self:Set(not self.value)
+		return true
+	end
+	return false
+end
+
+function Boolean:Set(value, silent)
+	value = value == true
+	if value == self.value then
+		return
+	end
+	self.value = value
+	self.progress:to(value and 1 or 0, "Toggle")
+	self:changed(value, silent)
+end
+
+function Boolean:Get()
+	return self.value
+end
+
+------------------------------------------------------------------ Slider ---
+local Slider = newType()
+
+local function formatNumber(value)
+	-- как String.valueOf(float) в Java: 5 -> "5.0"
+	if value == math.floor(value) then
+		return string.format("%.1f", value)
+	end
+	local text = string.format("%.4f", value):gsub("0+$", "")
+	return text
+end
+
+function Slider.new(module, options)
+	local min, max = options.Min or 0, options.Max or 100
+	local step = options.Step or 1
+	assert(max > min, "Slider: Max должен быть больше Min")
+	assert(step > 0, "Slider: Step должен быть больше 0")
+	local self = newComponent(Slider, module, options, 18)
+	local theme = self.theme
+	self.min, self.max, self.step = min, max, step
+	self.value = self:snap(options.Default or min)
+	self.label = label(self.frame, theme, self.name, 5, 6, 5.5)
+	self.valueLabel = label(self.frame, theme, formatNumber(self.value), MODULE_W - 5, 6, 5.5, 3, 1)
+	self.track = frame(self.frame, 5, 11, MODULE_W - 10, 2, 2, theme.SliderTrack)
+	corner(self.track, 0.6)
+	self.fill = frame(self.frame, 5, 11, 0, 2, 3, theme.SliderFill)
+	corner(self.fill, 0.6)
+	self.glow = glow(self.frame, 5, 12, 4, 4, 2, 3, 3)
+	self.knob = circle(self.frame, 5, 4, theme.SliderFill)
+	self.anim = self:motion(self:fillWidth(), function(width)
+		place(self.fill, 5, 11, width, 2)
+		place(self.knob, 5 + width, 12)
+		self.glow.move(5 + width, 12)
+	end)
+	return self:finish()
+end
+
+function Slider:snap(value)
+	-- MathUtil.round(value, increment), затем clamp
+	local snapped = math.floor(value / self.step + 0.5) * self.step
+	snapped = math.floor(snapped * 10000 + 0.5) / 10000
+	return math.clamp(snapped, self.min, self.max)
+end
+
+function Slider:fillWidth()
+	return (MODULE_W - 10) * (self.value - self.min) / (self.max - self.min)
+end
+
+function Slider:paint()
+	local t = self.theme
+	self.label.TextColor3 = t.Label
+	self.valueLabel.TextColor3 = t.Label
+	self.track.BackgroundColor3 = t.SliderTrack
+	self.fill.BackgroundColor3 = t.SliderFill
+	self.knob.BackgroundColor3 = t.SliderFill
+	self.glow.paint(t.SliderFill, 0.25)
+	self.anim.apply(self.anim.value)
+end
+
+function Slider:isDragZone(x, y, touch)
+	if touch then
+		return inside(x, y, 1, 5, MODULE_W - 2, 13)
+	end
+	if self.window.originalQuirks then
+		return inside(x, y, 5, 10, MODULE_W - 10, 3)
+	end
+	return inside(x, y, 3, 8.5, MODULE_W - 6, 7)
+end
+
+function Slider:press(x, y, _, touch)
+	if not self:isDragZone(x, y, touch) then
+		return false
+	end
+	self.window:beginDrag(self.frame, function(dx)
+		self:Set((dx - 5) / (MODULE_W - 10) * (self.max - self.min) + self.min)
+	end, x, y, "ResizeH")
+	return true
+end
+
+function Slider:hover(x, y)
+	return self:isDragZone(x, y) and "ResizeH" or nil
+end
+
+function Slider:Set(value, silent)
+	value = self:snap(value)
+	if value == self.value then
+		return
+	end
+	self.value = value
+	self.valueLabel.Text = formatNumber(value)
+	self.anim:follow(self:fillWidth(), self.window.animations.SliderSpeed)
+	self:changed(value, silent)
+end
+
+function Slider:Get()
+	return self.value
+end
+
+-------------------------------------------------------------------- Bind ---
+local Bind = newType()
+
+function Bind.new(module, options)
+	local self = newComponent(Bind, module, options, 16)
+	local theme = self.theme
+	self.value = options.Default
+	self.pressed = options.OnPressed
+	self.listening = false
+	self.label = label(self.frame, theme, self.name, 5, 7.5, 6.5)
+	self.box = frame(self.frame, 0, 0, 1, 9.5, 2, theme.BindBox)
+	corner(self.box, 2)
+	self.keyLabel = label(self.frame, theme, "", 0, 0, 5.5)
+	self.active = self:motion(0, function(a)
+		self.keyLabel.TextColor3 = self.theme.Label:Lerp(self.theme.White, a)
+	end)
+	table.insert(self.window.binds, self)
+	return self:finish()
+end
+
+function Bind:paint()
+	local t = self.theme
+	self.label.TextColor3 = t.Label
+	self.box.BackgroundColor3 = t.BindBox
+	local text = self.value and keyName(self.value) or "Нету"
+	local width = textWidth(t, text, 5.5)
+	local nextLine = width >= 16
+	local x = nextLine and 5 or (MODULE_W - 7 - width)
+	local y = 5.5 + (nextLine and 8 or 0)
+	self.rect = { x - 1.5, y - 2, width + 4, 9.5 }
+	place(self.box, x - 1.5, y - 2, width + 4, 9.5)
+	self.keyLabel.Text = text
+	place(self.keyLabel, x, y + 2.75)
+	self.active.apply(self.active.value)
+	self:setHeight(nextLine and 22 or 16)
+end
+
+function Bind:setListening(value)
+	self.listening = value
+	self.active:to(value and 1 or 0, "Color")
+end
+
+function Bind:capture(key)
+	self:setListening(false)
+	if key == Enum.KeyCode.Delete then
+		key = nil
+	end
+	self:Set(key)
+end
+
+function Bind:press(_, _, button)
+	if button == 0 then
+		if self.listening then
+			self.window:cancelCapture()
+		else
+			self.window:beginCapture(self, true)
+		end
+		return true
+	end
+	return false
+end
+
+function Bind:hover(x, y)
+	local r = self.rect
+	return inside(x, y, r[1], r[2], r[3], r[4]) and "Hand" or nil
+end
+
+function Bind:Set(key, silent)
+	if key == self.value then
+		return
+	end
+	self.value = key
+	self:paint()
+	self:changed(key, silent)
+end
+
+function Bind:Get()
+	return self.value
+end
+
+----------------------------------------------------------- Mode/MultiBox ---
+-- В оригинале это не выпадающий список, а строка вариантов с переносом.
+local Choice = newType()
+
+function Choice.new(module, options, multi)
+	assert(type(options.Options) == "table" and #options.Options > 0, "нужен непустой список Options")
+	local self = newComponent(Choice, module, options, 22)
+	local theme = self.theme
+	self.multi = multi
+	self.options = {}
+	self.selected = {}
+	if multi then
+		for _, name in ipairs(options.Default or {}) do
+			self.selected[name] = true
+		end
+	else
+		self.selected[options.Default or options.Options[1]] = true
+	end
+	self.label = label(self.frame, theme, self.name, 5, 4.75, 5.5)
+	self.shadow = glow(self.frame, 5, 9, 10, 10, 5, 4, 2)
+	self.box = frame(self.frame, 5, 9, 10, 10, 3, theme.BoxColor)
+	corner(self.box, 2)
+	for i, name in ipairs(options.Options) do
+		local item = { name = name, label = label(self.frame, theme, name, 0, 0, 5.5, 4) }
+		local function recolor()
+			local t = self.theme
+			local base = t.Option:Lerp(t.OptionSelected, item.select.value)
+			item.label.TextColor3 = base:Lerp(t.Label, item.hover.value * 0.35)
+		end
+		item.select = self:motion(self.selected[name] and 1 or 0, function()
+			if item.hover then
+				recolor()
+			end
+		end)
+		item.hover = self:motion(0, recolor)
+		self.options[i] = item
+	end
+	return self:finish()
+end
+
+function Choice:paint()
+	local t = self.theme
+	self.label.TextColor3 = t.Option
+	local offset, row, wrapped = 0, 0, false
+	for _, item in ipairs(self.options) do
+		local width = textWidth(t, item.name, 5.5)
+		if offset > 0 and offset + width + 2 >= MODULE_W - 10 then
+			offset, row, wrapped = 0, row + 8, true
+		end
+		item.rect = { 8 + offset, 11.5 + row, width, 6.5 }
+		place(item.label, 8 + offset, 11.5 + row + 2.75)
+		item.select.apply(item.select.value)
+		offset += width + 2
+	end
+	local boxWidth = (wrapped and MODULE_W - 15 or offset) + 5
+	place(self.box, 5, 9, boxWidth, 10 + row)
+	self.box.BackgroundColor3 = t.BoxColor
+	self.shadow.move(5 + boxWidth / 2, 9 + (10 + row) / 2, boxWidth, 10 + row)
+	self.shadow.paint(t.BoxColor, 0.6)
+	self:setHeight(22 + row)
+end
+
+function Choice:find(x, y, pad)
+	for _, item in ipairs(self.options) do
+		local r = item.rect
+		if inside(x, y, r[1] - pad, r[2] - pad, r[3] + pad * 2, r[4] + pad * 2) then
+			return item
+		end
+	end
+	return nil
+end
+
+function Choice:press(x, y, _, touch)
+	local item = self:find(x, y, touch and 1 or 0)
+	if not item then
+		return false
+	end
+	if self.multi then
+		local list = {}
+		for _, other in ipairs(self.options) do
+			local state = self.selected[other.name] == true
+			if other == item then
+				state = not state
+			end
+			if state then
+				table.insert(list, other.name)
+			end
+		end
+		self:Set(list)
+	else
+		self:Set(item.name)
+	end
+	return true
+end
+
+function Choice:hover(x, y)
+	local found = x and self:find(x, y, 0)
+	for _, item in ipairs(self.options) do
+		item.hover:to((item == found and self.window.animations.Micro) and 1 or 0, "Hover")
+	end
+	return found and "Hand" or nil
+end
+
+function Choice:Set(value, silent)
+	local wanted = {}
+	for _, name in ipairs(self.multi and value or { value }) do
+		wanted[name] = true
+	end
+	local known, changed = 0, false
+	for _, item in ipairs(self.options) do
+		if wanted[item.name] then
+			known += 1
+		end
+	end
+	if not self.multi and known == 0 then
+		warn("[DropdownUI] неизвестный вариант: " .. tostring(value))
+		return
+	end
+	for _, item in ipairs(self.options) do
+		local state = wanted[item.name] == true
+		if state ~= (self.selected[item.name] == true) then
+			changed = true
+			self.selected[item.name] = state or nil
+			item.select:to(state and 1 or 0, "Color")
+		end
+	end
+	if changed then
+		self:changed(self:Get(), silent)
+	end
+end
+
+function Choice:Get()
+	local list = {}
+	for _, item in ipairs(self.options) do
+		if self.selected[item.name] then
+			table.insert(list, item.name)
+		end
+	end
+	if self.multi then
+		return list
+	end
+	return list[1]
+end
+
+------------------------------------------------------------- ColorPicker ---
+local Picker = newType()
+local PICK_Y, PICK_W, PICK_H = 25, MODULE_W - 20, 60
+local HUE_X = 5 + PICK_W + 5
+
+function Picker.new(module, options)
+	local self = newComponent(Picker, module, options, 22)
+	local theme = self.theme
+	self.value = options.Default or theme.White
+	self.h, self.s, self.v = self.value:ToHSV()
+	self.opened = false
+	self.label = label(self.frame, theme, self.name, 5, 4.75, 5.5)
+	self.swatch = frame(self.frame, 5, 9, MODULE_W - 10, 10, 2, self.value)
+	corner(self.swatch, 3.5)
+	self.swatchStroke = new("UIStroke", { Thickness = 1, Transparency = 1, Color = theme.BorderHover }, self.swatch)
+
+	self.panel = frame(self.frame, 0, 0, MODULE_W, 91, 2)
+	self.panel.Visible = false
+	-- белый -> оттенок по горизонтали
+	self.sv = frame(self.panel, 5, PICK_Y, PICK_W, PICK_H, 2, rgb(255, 255, 255))
+	corner(self.sv, 6)
+	self.svGradient = gradient(self.sv, rgb(255, 255, 255), rgb(255, 0, 0))
+	-- прозрачный -> чёрный по вертикали
+	local shade = frame(self.panel, 5, PICK_Y, PICK_W, PICK_H, 3, rgb(0, 0, 0))
+	corner(shade, 6)
+	alphaGradient(shade, 1, 0, 90)
+
+	local hue = frame(self.panel, HUE_X - 0.5, PICK_Y - 1.5, 3, PICK_H + 3, 2, rgb(255, 255, 255))
+	corner(hue)
+	local keys = {}
+	for i = 0, 6 do
+		keys[i + 1] = ColorSequenceKeypoint.new(i / 6, Color3.fromHSV(i / 6 % 1, 1, 1))
+	end
+	new("UIGradient", { Color = ColorSequence.new(keys), Rotation = 90 }, hue)
+
+	local function thumb()
+		local outer = circle(self.panel, 8, 4, rgb(0, 0, 0))
+		local innerDot = circle(outer, 6, 5, rgb(255, 255, 255))
+		innerDot.Position = UDim2.fromScale(0.5, 0.5)
+		return outer
+	end
+	self.svThumb, self.hueThumb = thumb(), thumb()
+
+	self.openMotion = self:motion(0, function(a)
+		self.panel.Visible = a > 0.001
+		self:setHeight(22 + (91 - 22) * a)
+	end)
+	self.hoverMotion = self:motion(0, function(a)
+		self.swatchStroke.Transparency = 1 - a
+	end)
+	return self:finish()
+end
+
+function Picker:paint()
+	self.label.TextColor3 = self.theme.Label
+	self.swatchStroke.Color = self.theme.BorderHover
+	self.swatch.BackgroundColor3 = self.value
+	self.svGradient.Color = ColorSequence.new(rgb(255, 255, 255), Color3.fromHSV(self.h % 1, 1, 1))
+	place(self.svThumb, 5 + 4 + self.s * (PICK_W - 8), PICK_Y + 4 + (1 - self.v) * (PICK_H - 8))
+	place(self.hueThumb, HUE_X + 1, PICK_Y + self.h * PICK_H)
+end
+
+function Picker:commit(silent)
+	local color = Color3.fromHSV(self.h % 1, self.s, self.v)
+	local changed = color ~= self.value
+	self.value = color
+	self:paint()
+	if changed then
+		self:changed(color, silent)
+	end
+end
+
+function Picker:hueZone(x, y, touch)
+	local height = self.window.originalQuirks and PICK_H - 12 or PICK_H
+	local pad = touch and 4 or 2
+	return inside(x, y, HUE_X - pad, PICK_Y, 3 + pad * 2, height)
+end
+
+function Picker:isDragZone(x, y, touch)
+	return self.opened and (self:hueZone(x, y, touch) or inside(x, y, 5, PICK_Y, PICK_W, PICK_H))
+end
+
+function Picker:press(x, y, button, touch)
+	if button == 1 and inside(x, y, 5, 9, MODULE_W - 10, 10) then
+		self:SetOpen(not self.opened)
+		return true
+	end
+	if not self.opened then
+		return false
+	end
+	if self:hueZone(x, y, touch) then
+		self.window:beginDrag(self.frame, function(_, dy)
+			self.h = math.clamp((dy - PICK_Y) / PICK_H, 0, 1)
+			self:commit()
+		end, x, y)
+		return true
+	elseif inside(x, y, 5, PICK_Y, PICK_W, PICK_H) then
+		self.window:beginDrag(self.frame, function(dx, dy)
+			self.s = math.clamp((dx - 9) / (PICK_W - 8), 0, 1)
+			self.v = 1 - math.clamp((dy - PICK_Y - 4) / (PICK_H - 8), 0, 1)
+			self:commit()
+		end, x, y)
+		return true
+	end
+	return false
+end
+
+function Picker:hover(x, y)
+	local over = x ~= nil and inside(x, y, 5, 9, MODULE_W - 10, 10)
+	self.hoverMotion:to((over and self.window.animations.Micro) and 1 or 0, "Hover")
+	return over and "Hand" or nil
+end
+
+function Picker:SetOpen(value)
+	self.opened = value == true
+	self.openMotion:to(self.opened and 1 or 0, "Expand")
+end
+
+function Picker:Set(color, silent)
+	local h, s, v = color:ToHSV()
+	self.h, self.s, self.v = h, s, v
+	local changed = color ~= self.value
+	self.value = color
+	self:paint()
+	if changed then
+		self:changed(color, silent)
+	end
+end
+
+function Picker:SetHSV(h, s, v, silent)
+	self.h, self.s, self.v = math.clamp(h, 0, 1), math.clamp(s, 0, 1), math.clamp(v, 0, 1)
+	self:commit(silent)
+end
+
+function Picker:Get()
+	return self.value
+end
+
+------------------------------------------------------------------ String ---
+local Input = newType()
+local INPUT_W, MAX_CHARS = MODULE_W - 9, 60
+
+local function characters(text)
+	local list = {}
+	for _, code in utf8.codes(text) do
+		table.insert(list, utf8.char(code))
+	end
+	return list
+end
+
+-- порт StringComponent.wrapText
+local function wrapText(theme, text, maxWidth)
+	local lines, current = {}, ""
+	local function fits(s)
+		return textWidth(theme, s, 6) <= maxWidth
+	end
+	for word in string.gmatch(text, "%S+") do
+		if fits(word) then
+			if fits(current .. word) then
+				current ..= word .. " "
+			else
+				table.insert(lines, current)
+				current = word .. " "
+			end
+		else
+			if current ~= "" then
+				table.insert(lines, current)
+				current = ""
+			end
+			for _, char in ipairs(characters(word)) do
+				if fits(current .. char) then
+					current ..= char
+				else
+					table.insert(lines, current)
+					current = char
+				end
+			end
+		end
+	end
+	if current ~= "" then
+		table.insert(lines, current)
+	end
+	return lines
+end
+
+function Input.new(module, options)
+	local self = newComponent(Input, module, options, 23)
+	local theme = self.theme
+	self.numeric = options.Numeric == true
+	self.placeholder = options.Placeholder or options.Description or ""
+	self.value = self:filter(tostring(options.Default or ""))
+	self.typing, self.cursor, self.lines = false, false, {}
+	self.label = label(self.frame, theme, self.name, 5, 6, 6)
+	self.background = frame(self.frame, 5, 10, INPUT_W, 11, 2, theme.InputColor, 1 - theme.InputAlpha)
+	corner(self.background, 4)
+	self.stroke = new("UIStroke", { Thickness = 1, Transparency = 1, Color = theme.Border }, self.background)
+	self.box = new("TextBox", {
+		Size = UDim2.fromOffset(1, 1),
+		Position = UDim2.fromOffset(10, 20),
+		BackgroundTransparency = 1,
+		TextTransparency = 1,
+		ClearTextOnFocus = false,
+		Text = self.value,
+	}, self.frame)
+	self.focus = self:motion(0, function(a)
+		self.stroke.Transparency = 1 - a
+	end)
+
+	local connections = self.window.connections
+	table.insert(connections, self.box:GetPropertyChangedSignal("Text"):Connect(function()
+		local text = self:filter(self.box.Text)
+		if text ~= self.box.Text then
+			self.box.Text = text
+			return
+		end
+		if text ~= self.value then
+			self.value = text
+			self:paint()
+			self:changed(text)
+		end
+		if self.typing then
+			self.box.CursorPosition = #text + 1
+		end
+	end))
+	table.insert(connections, self.box.Focused:Connect(function()
+		self.typing, self.cursor = true, true
+		self.box.CursorPosition = #self.box.Text + 1
+		self.focus:to(self.window.animations.Micro and 1 or 0, "Color")
+		self:paint()
+		-- мигание "_" раз в полсекунды, поток завершается вместе с фокусом
+		self.blink = task.spawn(function()
+			while self.typing do
+				task.wait(0.5)
+				if self.typing then
+					self.cursor = not self.cursor
+					self:paint()
+				end
+			end
+		end)
+	end))
+	table.insert(connections, self.box.FocusLost:Connect(function()
+		self.typing = false
+		self.focus:to(0, "Color")
+		self:paint()
+		safeCall(options.OnSubmit, self.value)
+	end))
+	return self:finish()
+end
+
+function Input:filter(text)
+	text = text:gsub("[\r\n\t]", "")
+	if self.numeric then
+		text = text:gsub("[^%d%.%-]", "")
+	end
+	if not utf8.len(text) then
+		return ""
+	end
+	if utf8.len(text) > MAX_CHARS then
+		text = string.sub(text, 1, utf8.offset(text, MAX_CHARS + 1) - 1)
+	end
+	return text
+end
+
+function Input:paint()
+	local t = self.theme
+	local text = self.value
+	if not self.typing and text == "" then
+		text = self.placeholder
+	end
+	if self.typing and self.cursor and utf8.len(self.value) < MAX_CHARS - 1 then
+		text ..= "_"
+	end
+	local wrapped = wrapText(t, text, INPUT_W - 1)
+	local count = math.max(#wrapped, 1)
+	for i = 1, math.max(#wrapped, #self.lines) do
+		local line = self.lines[i]
+		if not line then
+			line = label(self.frame, t, "", 6, 0, 6, 3)
+			self.lines[i] = line
+		end
+		place(line, 6, 10 + 3 + (i - 1) * 6 + 3)
+		line.Text = wrapped[i] or ""
+		line.TextColor3 = t.White
+		line.TextTransparency = 1 - t.InputTextAlpha
+	end
+	self.label.TextColor3 = t.White
+	self.stroke.Color = t.Border
+	self.background.BackgroundColor3 = t.InputColor
+	self.background.BackgroundTransparency = 1 - t.InputAlpha
+	local height = 5 + count * 6 + (count - 1)
+	place(self.background, 5, 10, INPUT_W, height)
+	self:setHeight(height + 12)
+end
+
+function Input:press()
+	self.window.focusing = self
+	task.defer(function()
+		if not self.window.destroyed then
+			self.box:CaptureFocus()
+		end
+	end)
+	return true
+end
+
+function Input:hover(x, y)
+	return x and inside(x, y, 5, 10, INPUT_W, self.height - 12) and "IBeam" or nil
+end
+
+function Input:Set(text, silent)
+	text = self:filter(tostring(text))
+	if text == self.value then
+		return
+	end
+	self.value = text -- сначала value, чтобы обработчик TextBox не вызвал callback повторно
+	self.box.Text = text
+	self:paint()
+	self:changed(text, silent)
+end
+
+function Input:Get()
+	return self.value
+end
+
+---------------------------------------------------------------------------
+-- MODULE (ModuleComponent.java)
+---------------------------------------------------------------------------
+
+local Module = {}
+Module.__index = Module
+
+function Module.new(panel, options)
+	assert(type(options) == "table" and type(options.Name) == "string", "CreateModule: нужно поле Name")
+	local window = panel.window
+	local theme = window.theme
+	local self = setmetatable({
+		panel = panel,
+		window = window,
+		name = options.Name,
+		description = options.Description or "", -- оригинал его не рисует
+		callback = options.Callback,
+		enabled = options.Default == true,
+		bind = options.Bind,
+		expanded = false,
+		binding = false,
+		components = {},
+		top = 0,
+		height = MODULE_H,
+	}, Module)
+
+	self.frame = frame(panel.content, 5, 0, MODULE_W, MODULE_H, 2, theme.ModuleColor)
+	corner(self.frame, 7)
+	self.stroke = new("UIStroke", { Thickness = 1, Color = theme.Border }, self.frame)
+
+	local width = textWidth(theme, self.name, 7, theme.FontMedium)
+	self.nameGlow = glow(self.frame, 6 + (width + 3) / 2, 10, width + 3, 5, 6, 5, 2)
+	self.title = label(self.frame, theme, self.name, 6, 10, 7, 4, 0, theme.FontMedium)
+
+	-- индикатор настроек (глиф B / C)
+	self.indicator = frame(self.frame, MODULE_W - 13, 6, 8, 8, 4)
+	self.arms, self.icon = {}, nil
+	if Assets.Icons.ModuleClosed ~= "" then
+		self.icon = new("ImageLabel", {
+			BackgroundTransparency = 1,
+			Size = UDim2.fromScale(0.75, 0.75),
+			Position = UDim2.fromScale(0.125, 0.125),
+			Image = Assets.Icons.ModuleClosed,
+			ZIndex = 5,
+		}, self.indicator)
+	else
+		for i = 1, 2 do
+			local arm = frame(self.indicator, 0, 0, 3.5, 0.75, 5, theme.Title)
+			arm.AnchorPoint = Vector2.new(0.5, 0.5)
+			place(arm, i == 1 and 2.8 or 5.2, 4)
+			corner(arm)
+			self.arms[i] = arm
+		end
+	end
+	self.bindLabel = label(self.frame, theme, "...", MODULE_W - 6, 10, 6, 4, 1)
+	self.bindLabel.Visible = false
+
+	self.separator = frame(self.frame, 5, MODULE_H, MODULE_W - 10, 0.5, 3, rgb(255, 255, 255))
+	self.separatorGradient = gradient(self.separator, theme.InnerSeparatorA, theme.InnerSeparatorB)
+	self.settingsFrame = frame(self.frame, 0, MODULE_H, MODULE_W, 0, 2)
+	self.settingsFrame.ClipsDescendants = true
+
+	local animator = window.animator
+	self.stateMotion = animator:motion(self.enabled and 1 or 0, function()
+		self:paintHeader()
+	end)
+	self.hoverMotion = animator:motion(0, function()
+		self:paintHeader()
+	end)
+	self.pressMotion = animator:motion(0, function()
+		self:paintHeader()
+	end)
+	self.openMotion = animator:motion(0, function()
+		self:paintHeader()
+		self:refresh()
+	end)
+
+	table.insert(panel.modules, self)
+	table.insert(window.modules, self)
+	table.insert(window.painters, function()
+		self:paint()
+	end)
+	self:paint()
+	panel:layout()
+	return self
+end
+
+function Module:hasSettings()
+	for _, component in ipairs(self.components) do
+		if component.visible then
+			return true
+		end
+	end
+	return false
+end
+
+function Module:paintHeader()
+	if not self.openMotion then
+		return
+	end
+	local t = self.window.theme
+	local a = self.stateMotion.value
+	local color = t.Title:Lerp(t.Accent, a)
+	self.title.TextColor3 = color
+	self.nameGlow.paint(color, (72 / 255) * a * 0.8)
+	self.stroke.Color = t.Border:Lerp(t.BorderHover, self.hoverMotion.value)
+	self.frame.BackgroundColor3 = t.ModuleColor:Lerp(t.Border, self.pressMotion.value * 0.35)
+	self.frame.BackgroundTransparency = 1 - t.ModuleAlpha
+
+	local hasSettings = self:hasSettings()
+	self.indicator.Visible = hasSettings and not self.binding
+	if self.icon then
+		self.icon.ImageColor3 = t.Title
+		self.icon.Image = (self.expanded and Assets.Icons.ModuleOpened ~= "") and Assets.Icons.ModuleOpened
+			or Assets.Icons.ModuleClosed
+	end
+	local angle = 45 - 90 * self.openMotion.value
+	for i, arm in ipairs(self.arms) do
+		arm.Rotation = i == 1 and angle or -angle
+		arm.BackgroundColor3 = t.Title
+	end
+	self.bindLabel.Visible = self.binding
+	self.bindLabel.TextColor3 = t.Title
+	self.separator.Visible = self.openMotion.value > 0.1 and hasSettings
+end
+
+function Module:paint()
+	local t = self.window.theme
+	self.separatorGradient.Color = ColorSequence.new(t.InnerSeparatorA, t.InnerSeparatorB)
+	self:paintHeader()
+end
+
+function Module:refresh()
+	self.panel:layout()
+end
+
+-- раскладка настроек, возвращает итоговую высоту модуля
+function Module:measure()
+	local total = 0
+	for _, component in ipairs(self.components) do
+		component.frame.Visible = component.visible
+		if component.visible then
+			component.top = total
+			place(component.frame, 0, total, MODULE_W, component.height)
+			total += component.height
+		end
+	end
+	local open = self.openMotion.value
+	local shown = total * open
+	self.height = MODULE_H + shown
+	self.settingsFrame.Visible = open > 0.001
+	place(self.settingsFrame, 0, MODULE_H, MODULE_W, shown)
+	return self.height
+end
+
+-- какая настройка под точкой (координаты модуля)
+function Module:componentAt(x, y)
+	if not self.expanded or y < MODULE_H or y > self.height then
+		return nil
+	end
+	for _, component in ipairs(self.components) do
+		local top = MODULE_H + (component.top or 0)
+		if component.visible and y >= top and y < top + component.height then
+			return component, x, y - top
+		end
+	end
+	return nil
+end
+
+function Module:press(x, y, button, touch)
+	if y < MODULE_H then
+		if self.window.animations.Micro then
+			self.pressMotion:set(1)
+			self.pressMotion:to(0, "Press")
+		end
+		if button == 0 then
+			self:Toggle()
+		elseif button == 1 then
+			self:SetExpanded(not self.expanded)
+		elseif button == 2 then
+			if self.binding then
+				self.window:cancelCapture()
+			else
+				self.window:beginCapture(self, false)
+			end
+		end
+		return
+	end
+	local component, cx, cy = self:componentAt(x, y)
+	if component then
+		component:press(cx, cy, button, touch)
+	end
+end
+
+function Module:setListening(value)
+	self.binding = value
+	self.bindLabel.Text = self:bindText()
+	self:paintHeader()
+end
+
+function Module:bindText()
+	local text = self.bind and keyName(self.bind) or "..."
+	if #text > 6 then
+		text = string.sub(text, 1, 6) .. "..."
+	end
+	return text
+end
+
+function Module:capture(key)
+	self.binding = false
+	self:SetBind(key ~= Enum.KeyCode.Delete and key or nil)
+	self:paintHeader()
+end
+
+function Module:SetBind(key)
+	self.bind = key
+	self.bindLabel.Text = self:bindText()
+end
+
+function Module:GetBind()
+	return self.bind
+end
+
+function Module:Set(value, silent)
+	value = value == true
+	if value == self.enabled then
+		return
+	end
+	self.enabled = value
+	self.stateMotion:to(value and 1 or 0, "State")
+	if not silent then
+		safeCall(self.callback, value)
+	end
+	self.window:refreshVisibility()
+end
+
+function Module:Toggle()
+	self:Set(not self.enabled)
+end
+
+function Module:Get()
+	return self.enabled
+end
+
+function Module:SetExpanded(value)
+	self.expanded = value == true
+	self.openMotion:to(self.expanded and 1 or 0, "Expand")
+end
+
+function Module:AddBoolean(options)
+	return Boolean.new(self, options)
+end
+
+function Module:AddSlider(options)
+	return Slider.new(self, options)
+end
+
+function Module:AddBind(options)
+	return Bind.new(self, options)
+end
+
+function Module:AddMode(options)
+	return Choice.new(self, options, false)
+end
+
+function Module:AddMultiBox(options)
+	return Choice.new(self, options, true)
+end
+
+function Module:AddColorPicker(options)
+	return Picker.new(self, options)
+end
+
+function Module:AddString(options)
+	return Input.new(self, options)
+end
+
+---------------------------------------------------------------------------
+-- PANEL (Panel.java и PanelStyle.java)
+---------------------------------------------------------------------------
+
+local Panel = {}
+Panel.__index = Panel
+
+function Panel.new(window, options, isStyle)
+	assert(type(options) == "table" and type(options.Name) == "string", "CreatePanel: нужно поле Name")
+	local theme = window.theme
+	local self = setmetatable({
+		window = window,
+		name = options.Name,
+		isStyle = isStyle,
+		modules = {},
+		styles = {},
+		scrollTarget = 0,
+		scroll = 0,
+		contentTop = isStyle and 32.5 or HEADER_H, -- 65/2 в PanelStyle, 55/2 в Panel
+	}, Panel)
+
+	self.button = new("TextButton", {
+		Name = "Panel_" .. options.Name,
+		Text = "",
+		AutoButtonColor = false,
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		Size = UDim2.fromOffset(PANEL_W * PX, PANEL_H * PX),
+		ClipsDescendants = true,
+	}, window.root)
+
+	local headerClip = frame(self.button, 0, 0, PANEL_W, HEADER_H, 1)
+	headerClip.ClipsDescendants = true
+	local headerRadius = isStyle and 9 or 12
+	local headerBg = frame(headerClip, 0, 0, PANEL_W, HEADER_H + headerRadius, 1, theme.HeaderColor)
+	corner(headerBg, headerRadius)
+
+	local body = frame(self.button, 0, 0, PANEL_W, PANEL_H, 2, theme.PanelColor)
+	corner(body, 9)
+
+	local shadeClip = frame(self.button, 0, 0, PANEL_W, HEADER_H, 3)
+	shadeClip.ClipsDescendants = true
+	local shade = frame(shadeClip, 0, 0, PANEL_W, HEADER_H + 9, 3, theme.HeaderShade)
+	corner(shade, 9)
+	local shadeGradient = alphaGradient(shade, 0, 1, 0)
+
+	local separator = frame(self.button, 0, HEADER_H, PANEL_W, 0.5, 4, rgb(255, 255, 255))
+	local separatorGradient = gradient(separator, theme.SeparatorA, theme.SeparatorB)
+
+	local titleGlow = glow(self.button, PANEL_W / 2 + 5, 19.25, 30, 20, 38, 10, 4)
+	local title = label(self.button, theme, self.name, PANEL_W / 2, HEADER_H / 2, 11, 5, 0.5, theme.FontTitle)
+
+	self.content = frame(self.button, 0, self.contentTop, PANEL_W, PANEL_H - self.contentTop, 6)
+	self.content.ClipsDescendants = true
+
+	local footer = frame(self.button, 0, PANEL_H - HEADER_H, PANEL_W, HEADER_H, 7, theme.FooterColor)
+	corner(footer, 7)
+	local footerGradient = alphaGradient(footer, 1, 0, 90)
+
+	local function paint()
+		local t = window.theme
+		headerBg.BackgroundColor3 = t.HeaderColor
+		headerBg.BackgroundTransparency = 1 - t.HeaderAlpha
+		body.BackgroundColor3 = t.PanelColor
+		body.BackgroundTransparency = 1 - t.PanelAlpha
+		shade.BackgroundColor3 = t.HeaderShade
+		shadeGradient.Transparency = NumberSequence.new(1 - t.HeaderShadeAlpha, 1)
+		separatorGradient.Color = ColorSequence.new(t.SeparatorA, t.SeparatorB)
+		titleGlow.paint(t.Title, t.TitleGlowAlpha)
+		title.TextColor3 = t.Title
+		footer.BackgroundColor3 = t.FooterColor
+		footerGradient.Transparency = NumberSequence.new(1, 1 - t.FooterAlpha)
+	end
+	table.insert(window.painters, paint)
+	paint()
+
+	self.scrollMotion = window.animator:motion(0, function(value)
+		self.scroll = value
+		self:layout()
+	end)
+
+	local connections = window.connections
+	table.insert(connections, self.button.InputBegan:Connect(function(input)
+		window:onPanelInput(self, input)
+	end))
+	table.insert(connections, self.button.InputChanged:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseWheel then
+			self:scrollBy(input.Position.Z * 20)
+		elseif input.UserInputType == Enum.UserInputType.MouseMovement then
+			window:onHover(self, input.Position)
+		end
+	end))
+	table.insert(connections, self.button.MouseEnter:Connect(function()
+		window.hoveredPanel = self
+	end))
+	table.insert(connections, self.button.MouseLeave:Connect(function()
+		if window.hoveredPanel == self then
+			window.hoveredPanel = nil
+		end
+		window:onHover(nil)
+	end))
+	return self
+end
+
+function Panel:contentHeight()
+	if self.isStyle then
+		return #self.styles * 33
+	end
+	local total = 0
+	for _, module in ipairs(self.modules) do
+		total += module.height + MODULE_GAP
+	end
+	return total
+end
+
+function Panel:scrollLimit()
+	local view = PANEL_H - HEADER_H - 10
+	local content = self:contentHeight()
+	return content > view and view - content or 0
+end
+
+function Panel:scrollBy(delta)
+	self.scrollTarget = math.clamp(self.scrollTarget + delta, self:scrollLimit(), 0)
+	self.scrollMotion:follow(self.scrollTarget, self.window.animations.ScrollSpeed)
+end
+
+function Panel:layout()
+	for _, module in ipairs(self.modules) do
+		module:measure()
+	end
+	local limit = self:scrollLimit()
+	self.scrollTarget = math.clamp(self.scrollTarget, limit, 0)
+	self.scroll = math.clamp(self.scroll, limit, 0)
+	if self.isStyle then
+		for i, style in ipairs(self.styles) do
+			style.top = (i - 1) * 33 + self.scroll
+			place(style.frame, 5.5, style.top + 0.5)
+		end
+		return
+	end
+	local offset = 6 + self.scroll
+	for _, module in ipairs(self.modules) do
+		module.top = offset
+		place(module.frame, 5, offset, MODULE_W, module.height)
+		offset += module.height + MODULE_GAP
+	end
+end
+
+-- что находится под точкой панели (координаты панели)
+function Panel:hit(x, y)
+	if y < self.contentTop or y > PANEL_H then
+		return nil
+	end
+	local cy = y - self.contentTop
+	if self.isStyle then
+		for _, style in ipairs(self.styles) do
+			local ry = cy - style.top
+			if self.window.originalQuirks then
+				if inside(x, ry, 10, 8, 115, 11.5) then
+					return style
+				end
+			elseif inside(x, ry, 5, 0, MODULE_W, 28) then
+				return style
+			end
+		end
+		return nil
+	end
+	for _, module in ipairs(self.modules) do
+		local my = cy - module.top
+		if inside(x, my, 5, 0, MODULE_W, module.height) then
+			return module, x - 5, my
+		end
+	end
+	return nil
+end
+
+function Panel:CreateModule(options)
+	assert(not self.isStyle, "в панель тем нельзя добавить модуль")
+	return Module.new(self, options)
+end
+
+function Panel:AddStyle(options)
+	assert(self.isStyle, "AddStyle доступен только в CreateThemePanel")
+	assert(options.Name and options.First and options.Second, "AddStyle: нужны Name, First, Second")
+	local window = self.window
+	local theme = window.theme
+	local style = { name = options.Name, first = options.First, second = options.Second, top = 0 }
+	style.callback = options.Callback
+	style.frame = frame(self.content, 5.5, 0.5, MODULE_W - 1, 27, 2, theme.StyleCard)
+	corner(style.frame, 7)
+	local stroke = new("UIStroke", { Thickness = 1, Color = theme.Border }, style.frame)
+	local title = label(style.frame, theme, style.name, 4.5, 13.5, 8, 3, 0, theme.FontMedium)
+	local swatch = frame(style.frame, 104.5, 8.5, 15, 11.5, 3, rgb(255, 255, 255))
+	corner(swatch, 7)
+	gradient(swatch, style.first, style.second)
+	style.hover = window.animator:motion(0, function(a)
+		stroke.Color = window.theme.Border:Lerp(window.theme.BorderHover, a)
+	end)
+	local function paint()
+		style.frame.BackgroundColor3 = window.theme.StyleCard
+		title.TextColor3 = window.theme.White
+		style.hover.apply(style.hover.value)
+	end
+	table.insert(window.painters, paint)
+	paint()
+	table.insert(self.styles, style)
+	self:layout()
+	return style
+end
+
+function Panel:selectStyle(style)
+	self.current = style.name
+	if self.applyAccent then
+		self.window:SetTheme({ Accent = style.first })
+	end
+	safeCall(style.callback, style.name, style.first, style.second)
+	safeCall(self.callback, style.name, style.first, style.second)
+end
+
+---------------------------------------------------------------------------
+-- WINDOW SYSTEM + INPUT HANDLER (DropDown.java)
+---------------------------------------------------------------------------
+
+local Window = {}
+Window.__index = Window
+
+local MOUSE_BUTTONS = {
+	[Enum.UserInputType.MouseButton1] = 0,
+	[Enum.UserInputType.MouseButton2] = 1,
+	[Enum.UserInputType.MouseButton3] = 2,
+}
+
+function Window.new(library, options)
+	local theme = copy(library.Theme)
+	if options.Theme then
+		merge(theme, options.Theme)
+	end
+	local animations = copy(library.Animations)
+	if options.Animations == false then
+		animations.Enabled = false
+	elseif type(options.Animations) == "table" then
+		merge(animations, options.Animations)
+	end
+
+	local parent = options.Parent
+	if not parent then
+		local player = Players.LocalPlayer
+		assert(player, "DropdownUI нужно запускать на клиенте (или передать Parent)")
+		parent = player:WaitForChild("PlayerGui", 10)
+		assert(parent, "PlayerGui не найден")
+	end
+
+	-- защита от дубликатов: старый экземпляр очищает себя по событию Destroying
+	local old = parent:FindFirstChild(GUI_NAME)
+	if old and old:GetAttribute("DropdownUI") then
+		old:Destroy()
+	end
+
+	local self = setmetatable({
+		title = options.Title or "Dropdown", -- в оригинале общего заголовка нет
+		theme = theme,
+		animations = animations,
+		animator = Animator.new(animations),
+		toggleKey = options.ToggleKey == nil and Enum.KeyCode.RightShift or options.ToggleKey,
+		userScale = options.Scale or 1,
+		minScale = options.MinScale or 0.35,
+		originalQuirks = options.OriginalQuirks == true,
+		panels = {},
+		modules = {},
+		binds = {},
+		painters = {},
+		connections = {},
+		visible = false,
+		fit = 1,
+		destroyed = false,
+	}, Window)
+
+	self.gui = new("ScreenGui", {
+		Name = GUI_NAME,
+		ResetOnSpawn = false,
+		IgnoreGuiInset = true,
+		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+		DisplayOrder = options.DisplayOrder or 1000,
+		Enabled = false,
+	}, nil)
+	self.gui:SetAttribute("DropdownUI", true)
+
+	self.root = new("Frame", {
+		Name = "Root",
+		BackgroundTransparency = 1,
+		Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(0, 0),
+	}, self.gui)
+	self.uiScale = new("UIScale", { Scale = 0.001 }, self.root)
+
+	-- освобождает курсор в играх с захватом мыши
+	new("TextButton", {
+		Name = "Modal",
+		Modal = true,
+		Text = "",
+		BackgroundTransparency = 1,
+		Size = UDim2.fromOffset(0, 0),
+	}, self.gui)
+
+	self.contrast = new("ColorCorrectionEffect", { Name = "DropdownUI_Color", Enabled = false }, Lighting)
+	self.blur = new("BlurEffect", { Name = "DropdownUI_Blur", Size = 0, Enabled = false }, Lighting)
+
+	self.openMotion = self.animator:motion(0, function(value)
+		self:applyOpen(value)
+	end)
+
+	self.gui.Parent = parent
+
+	local connections = self.connections
+	table.insert(connections, self.gui.Destroying:Connect(function()
+		self:Destroy()
+	end))
+	table.insert(connections, self.gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+		self:layout()
+	end))
+	table.insert(connections, UserInputService.InputBegan:Connect(function(input, processed)
+		self:onInputBegan(input, processed)
+	end))
+	table.insert(connections, UserInputService.InputChanged:Connect(function(input)
+		self:onInputChanged(input)
+	end))
+	table.insert(connections, UserInputService.InputEnded:Connect(function(input)
+		self:onInputEnded(input)
+	end))
+
+	-- колесо над панелью не должно приближать камеру
+	ContextActionService:BindActionAtPriority(WHEEL_ACTION, function()
+		if self.visible and self.hoveredPanel then
+			return Enum.ContextActionResult.Sink
+		end
+		return Enum.ContextActionResult.Pass
+	end, false, 3000, Enum.UserInputType.MouseWheel)
+
+	return self
+end
+
+------------------------------------------------------------------- layout ---
+function Window:layout()
+	local count = #self.panels
+	if count == 0 then
+		return
+	end
+	local total = count * (PANEL_W + PANEL_GAP)
+	local size = self.gui.AbsoluteSize
+	local fit = self.userScale
+	if size.X > 0 and size.Y > 0 then
+		fit = math.min(fit, size.X / (total * PX), size.Y / ((PANEL_H + 20) * PX))
+	end
+	self.fit = math.max(fit, self.minScale)
+
+	-- обычные панели в порядке создания, панели тем всегда последними
+	local index = 0
+	for _, wantStyle in ipairs({ false, true }) do
+		for _, panel in ipairs(self.panels) do
+			if panel.isStyle == wantStyle then
+				place(panel.button, -total / 2 + index * (PANEL_W + PANEL_GAP) + PANEL_GAP / 2, -PANEL_H / 2)
+				index += 1
+			end
+		end
+	end
+	self:applyOpen(self.openMotion.value)
+end
+
+function Window:applyOpen(value)
+	if self.destroyed then
+		return
+	end
+	self.uiScale.Scale = math.max(value * self.fit, 0.001)
+	local backdrop = self.theme.Backdrop
+	self.contrast.Enabled = value > 0.001
+	self.contrast.Contrast = backdrop.Contrast * value
+	self.contrast.Saturation = backdrop.Saturation * value
+	self.contrast.Brightness = backdrop.Brightness * value
+	self.blur.Enabled = backdrop.Blur > 0 and value > 0.001
+	self.blur.Size = backdrop.Blur * value
+	-- DropDown.render: экран закрывается при value < 0.1
+	if not self.visible and value < 0.1 then
+		self.gui.Enabled = false
+		self.contrast.Enabled = false
+		self.blur.Enabled = false
+	end
+end
+
+function Window:SetVisible(value)
+	if self.destroyed then
+		return
+	end
+	value = value == true
+	if value == self.visible then
+		return
+	end
+	self.visible = value
+	if value then
+		self.gui.Enabled = true
+		self:layout()
+		self.openMotion:to(1, "Open")
+	else
+		self.drag, self.touch = nil, nil
+		self.hoveredPanel = nil
+		self:cancelCapture()
+		self:blurInputs()
+		self:onHover(nil)
+		self.openMotion:to(0, "Open")
+	end
+end
+
+function Window:Toggle()
+	self:SetVisible(not self.visible)
+end
+
+----------------------------------------------------------------- creation ---
+function Window:CreatePanel(options)
+	local panel = Panel.new(self, options, false)
+	table.insert(self.panels, panel)
+	self:layout()
+	return panel
+end
+
+function Window:CreateThemePanel(options)
+	options = options or {}
+	options.Name = options.Name or "Themes"
+	local panel = Panel.new(self, options, true)
+	panel.callback = options.Callback
+	panel.applyAccent = options.ApplyAccent == true
+	table.insert(self.panels, panel)
+	self:layout()
+	return panel
+end
+
+-------------------------------------------------------------------- theme ---
+function Window:repaint()
+	for _, painter in ipairs(self.painters) do
+		painter()
+	end
+	self:applyOpen(self.openMotion.value)
+end
+
+function Window:SetTheme(changes)
+	merge(self.theme, changes)
+	self:repaint()
+end
+
+function Window:SetAnimations(changes)
+	if type(changes) == "boolean" then
+		self.animations.Enabled = changes
+	else
+		merge(self.animations, changes)
+	end
+end
+
+function Window:refreshVisibility()
+	if self.refreshing or self.destroyed then
+		return
+	end
+	self.refreshing = true
+	for _, module in ipairs(self.modules) do
+		for _, component in ipairs(module.components) do
+			local rule = component.visibility
+			if type(rule) == "function" then
+				local ok, result = pcall(rule)
+				component.visible = ok and result ~= false
+			else
+				component.visible = rule ~= false
+			end
+		end
+		module:paintHeader()
+	end
+	for _, panel in ipairs(self.panels) do
+		panel:layout()
+	end
+	self.refreshing = false
+end
+
+-------------------------------------------------------------------- input ---
+-- пикселей на одну исходную единицу с учётом всех масштабов
+function Window:unit(panel)
+	return panel.button.AbsoluteSize.X / PANEL_W
+end
+
+function Window:localPoint(panel, position)
+	local k = self:unit(panel)
+	local origin = panel.button.AbsolutePosition
+	return (position.X - origin.X) / k, (position.Y - origin.Y) / k
+end
+
+function Window:beginCapture(target, allowMouse)
+	self:cancelCapture()
+	self.capture = { target = target, mouse = allowMouse }
+	target:setListening(true)
+end
+
+function Window:cancelCapture()
+	local capture = self.capture
+	self.capture = nil
+	if capture then
+		capture.target:setListening(false)
+	end
+end
+
+function Window:finishCapture(key)
+	local capture = self.capture
+	self.capture = nil
+	capture.target:capture(key)
+end
+
+function Window:blurInputs(except)
+	for _, module in ipairs(self.modules) do
+		for _, component in ipairs(module.components) do
+			if component ~= except and component.typing then
+				component.box:ReleaseFocus()
+			end
+		end
+	end
+end
+
+function Window:press(panel, x, y, button, touch)
+	-- ПКМ/СКМ во время назначения клавиши записывают кнопку мыши
+	if self.capture and self.capture.mouse and button >= 1 and not touch then
+		self:finishCapture(button == 1 and Enum.UserInputType.MouseButton2 or Enum.UserInputType.MouseButton3)
+		return
+	end
+	self.focusing = nil
+	local item, ix, iy = panel:hit(x, y)
+	if item then
+		if panel.isStyle then
+			if button == 0 or button == 1 then
+				panel:selectStyle(item)
+			end
+		else
+			item:press(ix, iy, button, touch)
+		end
+	end
+	self:blurInputs(self.focusing)
+end
+
+function Window:onPanelInput(panel, input)
+	if not self.visible then
+		return
+	end
+	local button = MOUSE_BUTTONS[input.UserInputType]
+	local x, y = self:localPoint(panel, input.Position)
+	if button then
+		self:press(panel, x, y, button, false)
+	elseif input.UserInputType == Enum.UserInputType.Touch then
+		local item, ix, iy = panel:hit(x, y)
+		if item and not panel.isStyle then
+			local component, cx, cy = item:componentAt(ix, iy)
+			if component and component:isDragZone(cx, cy, true) then
+				self:press(panel, x, y, 0, true)
+				return
+			end
+		end
+		-- касание: тап = ЛКМ, удержание = ПКМ, свайп = прокрутка
+		local touch = { input = input, panel = panel, x = x, y = y, start = input.Position, last = input.Position }
+		self.touch = touch
+		task.delay(0.45, function()
+			if self.touch == touch and not touch.scrolling and not self.destroyed then
+				self.touch = nil
+				self:press(panel, x, y, 1, true)
+			end
+		end)
+	end
+end
+
+function Window:beginDrag(origin, move, x, y, cursor)
+	self.drag = { origin = origin, move = move, cursor = cursor }
+	move(x, y)
+	self:setCursor(cursor)
+end
+
+function Window:onInputChanged(input)
+	local kind = input.UserInputType
+	if kind ~= Enum.UserInputType.MouseMovement and kind ~= Enum.UserInputType.Touch then
+		return
+	end
+	local drag = self.drag
+	if drag then
+		local panel = self.panels[1]
+		local k = self:unit(panel)
+		local origin = drag.origin.AbsolutePosition
+		drag.move((input.Position.X - origin.X) / k, (input.Position.Y - origin.Y) / k)
+		return
+	end
+	local touch = self.touch
+	if touch and input == touch.input then
+		if (input.Position - touch.start).Magnitude > 10 then
+			touch.scrolling = true
+		end
+		if touch.scrolling then
+			touch.panel:scrollBy((input.Position.Y - touch.last.Y) / self:unit(touch.panel))
+		end
+		touch.last = input.Position
+	end
+end
+
+function Window:onInputEnded(input)
+	local kind = input.UserInputType
+	if MOUSE_BUTTONS[kind] or kind == Enum.UserInputType.Touch then
+		if self.drag then
+			self.drag = nil
+			self:setCursor(nil)
+		end
+		local touch = self.touch
+		if touch and input == touch.input then
+			self.touch = nil
+			if not touch.scrolling and self.visible then
+				self:press(touch.panel, touch.x, touch.y, 0, true)
+			end
+		end
+	end
+end
+
+function Window:onInputBegan(input, processed)
+	if self.destroyed then
+		return
+	end
+	local kind = input.UserInputType
+	if kind == Enum.UserInputType.Keyboard then
+		if self.capture then
+			self:finishCapture(input.KeyCode)
+			return
+		end
+		if processed or UserInputService:GetFocusedTextBox() then
+			return
+		end
+		if input.KeyCode == self.toggleKey then
+			self:Toggle()
+			return
+		end
+	elseif kind == Enum.UserInputType.MouseButton2 or kind == Enum.UserInputType.MouseButton3 then
+		if self.capture and self.capture.mouse and not processed then
+			self:finishCapture(kind)
+			return
+		end
+		if processed then
+			return
+		end
+	else
+		if kind == Enum.UserInputType.MouseButton1 and not processed then
+			self:blurInputs()
+		end
+		return
+	end
+
+	-- срабатывание назначенных клавиш
+	local function matches(key)
+		return key ~= nil and (input.KeyCode == key or kind == key)
+	end
+	for _, module in ipairs(self.modules) do
+		if matches(module.bind) then
+			module:Toggle()
+		end
+	end
+	for _, bind in ipairs(self.binds) do
+		if matches(bind.value) then
+			safeCall(bind.pressed)
+		end
+	end
+end
+
+function Window:setCursor(kind)
+	local image = kind and Assets.Cursors[kind] or ""
+	if image ~= "" then
+		if not self.savedCursor then
+			self.savedCursor = UserInputService.MouseIcon
+		end
+		UserInputService.MouseIcon = image
+	elseif self.savedCursor then
+		UserInputService.MouseIcon = self.savedCursor
+		self.savedCursor = nil
+	end
+end
+
+function Window:onHover(panel, position)
+	if self.drag or self.destroyed then
+		return
+	end
+	local module, component, cx, cy, style, cursor
+	if panel and self.visible then
+		local x, y = self:localPoint(panel, position)
+		local item, ix, iy = panel:hit(x, y)
+		if item and panel.isStyle then
+			style, cursor = item, "Hand"
+		elseif item then
+			if iy < MODULE_H then
+				module, cursor = item, "Hand"
+			else
+				component, cx, cy = item:componentAt(ix, iy)
+			end
+		end
+	end
+	if self.hoveredModule ~= module then
+		if self.hoveredModule then
+			self.hoveredModule.hoverMotion:to(0, "Hover")
+		end
+		self.hoveredModule = module
+		if module and self.animations.Micro then
+			module.hoverMotion:to(1, "Hover")
+		end
+	end
+	if self.hoveredStyle ~= style then
+		if self.hoveredStyle then
+			self.hoveredStyle.hover:to(0, "Hover")
+		end
+		self.hoveredStyle = style
+		if style and self.animations.Micro then
+			style.hover:to(1, "Hover")
+		end
+	end
+	if self.hoveredComponent and self.hoveredComponent ~= component then
+		self.hoveredComponent:hover(nil)
+	end
+	self.hoveredComponent = component
+	if component then
+		cursor = component:hover(cx, cy)
+	end
+	self:setCursor(cursor)
+end
+
+------------------------------------------------------------------ destroy ---
+function Window:Destroy()
+	if self.destroyed then
+		return
+	end
+	self:cancelCapture()
+	self:blurInputs()
+	self:setCursor(nil)
+	self.destroyed = true
+	self.visible = false
+	self.drag, self.touch = nil, nil
+	for _, connection in ipairs(self.connections) do
+		connection:Disconnect()
+	end
+	ContextActionService:UnbindAction(WHEEL_ACTION)
+	self.animator:destroy()
+	for _, module in ipairs(self.modules) do
+		for _, component in ipairs(module.components) do
+			component.typing = false
+		end
+	end
+	self.contrast:Destroy()
+	self.blur:Destroy()
+	self.gui:Destroy()
+	table.clear(self.connections)
+	table.clear(self.painters)
+	table.clear(self.binds)
+	table.clear(self.modules)
+	table.clear(self.panels)
+end
+
+---------------------------------------------------------------------------
+-- PUBLIC API
+---------------------------------------------------------------------------
+
+local Dropdown = {
+	Version = "1.0.0",
+	Assets = Assets,
+	Theme = copy(DefaultTheme),
+	Animations = copy(DefaultAnimations),
+}
+
+function Dropdown:CreateWindow(options)
+	options = options or {}
+	if self.Window then
+		self.Window:Destroy()
+		self.Window = nil
+	end
+	local ok, result = pcall(Window.new, self, options)
+	if not ok then
+		error("[DropdownUI] не удалось создать окно: " .. tostring(result), 2)
+	end
+	self.Window = result
+	-- открываем в следующем кадре, когда панели уже добавлены
+	task.defer(function()
+		if not result.destroyed and options.Visible ~= false then
+			result:SetVisible(true)
+		end
+	end)
+	return result
+end
+
+function Dropdown:SetVisible(value)
+	if self.Window then
+		self.Window:SetVisible(value)
+	end
+end
+
+function Dropdown:Toggle()
+	if self.Window then
+		self.Window:Toggle()
+	end
+end
+
+function Dropdown:SetTheme(changes)
+	merge(self.Theme, changes)
+	if self.Window and not self.Window.destroyed then
+		self.Window:SetTheme(changes)
+	end
+end
+
+function Dropdown:Destroy()
+	if self.Window then
+		self.Window:Destroy()
+		self.Window = nil
+	end
+end
+
+return Dropdown
