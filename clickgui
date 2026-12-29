@@ -253,7 +253,19 @@ local function safeCall(callback, ...)
 end
 
 local function inside(x, y, rx, ry, rw, rh)
-	return x >= rx and x <= rx + rw and y >= ry and y <= ry + rh
+    if type(x) ~= "number"
+        or type(y) ~= "number"
+        or type(rx) ~= "number"
+        or type(ry) ~= "number"
+        or type(rw) ~= "number"
+        or type(rh) ~= "number" then
+        return false
+    end
+
+    return x >= rx
+        and x <= rx + rw
+        and y >= ry
+        and y <= ry + rh
 end
 
 ---------------------------------------------------------------------------
@@ -574,7 +586,11 @@ function Slider:press(x, y, _, touch)
 end
 
 function Slider:hover(x, y)
-	return self:isDragZone(x, y) and "ResizeH" or nil
+    if type(x) ~= "number" or type(y) ~= "number" then
+        return nil
+    end
+
+    return self:isDragZone(x, y) and "ResizeH" or nil
 end
 
 function Slider:Set(value, silent)
@@ -655,8 +671,15 @@ function Bind:press(_, _, button)
 end
 
 function Bind:hover(x, y)
-	local r = self.rect
-	return inside(x, y, r[1], r[2], r[3], r[4]) and "Hand" or nil
+    if type(x) ~= "number" or type(y) ~= "number" or not self.rect then
+        return nil
+    end
+
+    local r = self.rect
+
+    return inside(x, y, r[1], r[2], r[3], r[4])
+        and "Hand"
+        or nil
 end
 
 function Bind:Set(key, silent)
