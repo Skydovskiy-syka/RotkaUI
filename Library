@@ -20,6 +20,8 @@ local UserInputService = game:GetService("UserInputService")
 local TweenService = game:GetService("TweenService")
 local HttpService = game:GetService("HttpService")
 local Lighting = game:GetService("Lighting")
+local RunService = game:GetService("RunService")
+local Stats = game:GetService("Stats")
 local LocalPlayer = Players.LocalPlayer
 
 -------------------------------------------------------------------------------
@@ -474,10 +476,17 @@ function Library:CreateWindow(opts)
 	self._baseScale = opts.Scale or 1
 	self.Scale = new("UIScale", { Scale = self._baseScale, Parent = main })
 
-	-- блюр (по желанию)
-	if opts.Blur then
-		self.BlurEffect = new("BlurEffect", { Size = 10, Parent = Lighting })
-	end
+	-- фон: блюр + затемнение + снег (Blur = false чтобы выключить)
+	main.ZIndex = 2
+	self.BlurSize = opts.BlurSize or 18
+	self.BlurEnabled = opts.Blur ~= false
+	self.SnowEnabled = opts.Snow ~= false
+	self.BlurEffect = new("BlurEffect", { Name = "RotkaBlur", Size = 0, Parent = Lighting })
+	self.Backdrop = new("Frame", {
+		Name = "Backdrop", BackgroundColor3 = Color3.fromRGB(6, 7, 12), BackgroundTransparency = 1,
+		BorderSizePixel = 0, Size = UDim2.fromScale(1, 1), ZIndex = 1, Parent = gui,
+	})
+	self:_initSnow()
 
 	-- перетаскивание за верхнюю часть
 	local dragBar = new("Frame", {
@@ -679,6 +688,10 @@ function Library:CreateWindow(opts)
 	self.Scale.Scale = self._baseScale * 0.86
 	tween(self.Scale, { Scale = self._baseScale }, TweenInfo.new(0.55, Enum.EasingStyle.Back, Enum.EasingDirection.Out))
 
+	self:_initHud(opts)
+	self:_initMobileButton()
+	self:_applyBackdrop()
+
 	table.insert(Library.Windows, self)
 	return self
 end
@@ -699,7 +712,7 @@ function Window:SetVisible(v)
 			if self._visToken == tk then self.Main.Visible = false end
 		end)
 	end
-	if self.BlurEffect then self.BlurEffect.Enabled = v end
+	self:_applyBackdrop()
 end
 
 function Window:SetToggleKey(k) self.ToggleKey = k end
@@ -707,8 +720,151 @@ function Window:SetToggleKey(k) self.ToggleKey = k end
 function Window:Destroy()
 	self:ClosePopup()
 	for _, c in ipairs(self.Conns) do pcall(function() c:Disconnect() end) end
-	if self.BlurEffect then self.BlurEffect:Destroy() end
+	for _, m in ipairs(self.AllModules or {}) do
+		if m.BindObj then Library._binds[m.BindObj] = nil end
+	end
+	for _, b in ipairs(self.Binds or {}) do Library._binds[b] = nil end
+	self.BlurEffect:Destroy()
 	self.Gui:Destroy()
+end
+
+-- ФОН / HUD / ПРИКОЛЫ -------------------------------------------------------
+function Window:_applyBackdrop()
+	local blur = self.Visible and self.BlurEnabled
+	local ti = TweenInfo.new(0.35, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+	tween(self.BlurEffect, { Size = blur and self.BlurSize or 0 }, ti)
+	tween(self.Backdrop, { BackgroundTransparency = self.Visible and 0.55 or 1 }, ti)
+	if self.Snow then self.Snow.Visible = self.Visible and self.SnowEnabled end
+end
+function Window:SetBlur(v) self.BlurEnabled = v and true or false; self:_applyBackdrop() end
+function Window:SetBlurSize(n) self.BlurSize = n; self:_applyBackdrop() end
+function Window:SetSnow(v) self.SnowEnabled = v and true or false; self:_applyBackdrop() end
+
+function Window:_initSnow()
+	self.Snow = new("Frame", {
+		Name = "Snow", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ZIndex = 1,
+		Visible = false, Parent = self.Gui,
+	})
+	local flakes = {}
+	for i = 1, 45 do
+		local size = math.random(2, 4)
+		local f = new("Frame", {
+			BackgroundColor3 = Color3.new(1, 1, 1), BackgroundTransparency = math.random(35, 75) / 100,
+			BorderSizePixel = 0, Size = UDim2.fromOffset(size, size), Parent = self.Snow,
+		}, { corner(4) })
+		flakes[i] = { f = f, x = math.random(), y = math.random(), speed = size * 0.015, phase = i }
+	end
+	table.insert(self.Conns, RunService.RenderStepped:Connect(function(dt)
+		if not self.Snow.Visible then return end
+		for _, p in ipairs(flakes) do
+			p.y = (p.y + p.speed * dt * 3) % 1
+			p.f.Position = UDim2.fromScale(p.x + math.sin(os.clock() + p.phase) * 0.012, p.y)
+		end
+	end))
+end
+
+function Window:_initHud(opts)
+	local title = opts.Title or "ROTKA"
+	self.Watermark = text({
+		Name = "Watermark", Visible = opts.Watermark ~= false, BackgroundTransparency = 0.12,
+		BackgroundColor3 = Theme.Popup, Position = UDim2.fromOffset(12, 62), Size = UDim2.fromOffset(0, 26),
+		AutomaticSize = Enum.AutomaticSize.X, TextSize = 12, Weight = Enum.FontWeight.Bold, ZIndex = 3,
+		Parent = self.Gui,
+	})
+	corner(7).Parent = self.Watermark
+	padding(10, 0, 10, 0).Parent = self.Watermark
+	local wmStroke = stroke(Theme.Accent, 1, 0.3)
+	wmStroke.Parent = self.Watermark
+
+	self.ArrayList = new("Frame", {
+		Name = "ArrayList", Visible = opts.ArrayList ~= false, BackgroundTransparency = 1,
+		AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -10, 0, 62),
+		Size = UDim2.fromOffset(220, 500), ZIndex = 3, Parent = self.Gui,
+	}, { new("UIListLayout", {
+		SortOrder = Enum.SortOrder.LayoutOrder, HorizontalAlignment = Enum.HorizontalAlignment.Right,
+		Padding = UDim.new(0, 2),
+	}) })
+	onAccent(function(c)
+		wmStroke.Color = c
+		for _, l in ipairs(self.ArrayList:GetChildren()) do
+			if l:IsA("TextLabel") then l.TextColor3 = c end
+		end
+	end)
+
+	local frames, elapsed, last = 0, 0, ""
+	table.insert(self.Conns, RunService.RenderStepped:Connect(function(dt)
+		frames += 1
+		elapsed += dt
+		if elapsed < 0.25 then return end
+		local ok, ping = pcall(function() return Stats.Network.ServerStatsItem["Data Ping"]:GetValue() end)
+		self.Watermark.Text = string.format("%s  |  %d fps  |  %d ms  |  %s",
+			title, math.floor(frames / elapsed + 0.5), ok and math.floor(ping) or 0, os.date("%H:%M"))
+		frames, elapsed = 0, 0
+
+		local names = {}
+		for _, m in ipairs(self.AllModules or {}) do
+			if m.Enabled then table.insert(names, m.Name) end
+		end
+		table.sort(names, function(a, b)
+			if #a == #b then return a < b end
+			return #a > #b
+		end)
+		local key = table.concat(names, "|")
+		if key == last then return end
+		last = key
+		for _, c in ipairs(self.ArrayList:GetChildren()) do
+			if c:IsA("TextLabel") then c:Destroy() end
+		end
+		for i, n in ipairs(names) do
+			local l = text({
+				Text = n, TextSize = 13, Weight = Enum.FontWeight.Bold, TextColor3 = Theme.Accent,
+				BackgroundColor3 = Theme.Popup, BackgroundTransparency = 0.25, LayoutOrder = i,
+				Size = UDim2.fromOffset(0, 20), AutomaticSize = Enum.AutomaticSize.X, Parent = self.ArrayList,
+			})
+			corner(5).Parent = l
+			padding(8, 0, 8, 0).Parent = l
+		end
+	end))
+end
+function Window:SetWatermark(v) self.Watermark.Visible = v and true or false end
+function Window:SetArrayList(v) self.ArrayList.Visible = v and true or false end
+
+function Window:SetRainbow(v)
+	if self._rainbow then
+		self._rainbow:Disconnect()
+		self._rainbow = nil
+		Library:SetAccent(self._oldAccent)
+	end
+	if not v then return end
+	self._oldAccent = Theme.Accent
+	local acc = 0
+	self._rainbow = RunService.Heartbeat:Connect(function(dt)
+		acc += dt
+		if acc < 0.05 then return end
+		acc = 0
+		Library:SetAccent(Color3.fromHSV((os.clock() * 0.12) % 1, 0.55, 0.95))
+	end)
+	table.insert(self.Conns, self._rainbow)
+end
+
+-- кнопка открытия для телефонов
+function Window:_initMobileButton()
+	if not UserInputService.TouchEnabled then return end
+	local b = textButton({
+		Name = "MobileToggle", Text = "R", TextSize = 18, Weight = Enum.FontWeight.Heavy,
+		BackgroundColor3 = Theme.Popup, BackgroundTransparency = 0.1, AnchorPoint = Vector2.new(0.5, 0),
+		Position = UDim2.new(0.5, 0, 0, 8), Size = UDim2.fromOffset(40, 40), ZIndex = 4, Parent = self.Gui,
+	})
+	corner(20).Parent = b
+	stroke(Theme.Stroke, 1, 0.2).Parent = b
+	b.Activated:Connect(function() self:SetVisible(not self.Visible) end)
+	-- чтобы окно влезало в маленький экран
+	local cam = workspace.CurrentCamera
+	if cam then
+		local vp = cam.ViewportSize
+		self._baseScale = math.min(self._baseScale, (vp.X - 20) / self.Width, (vp.Y - 70) / self.Height)
+		self.Scale.Scale = self._baseScale
+	end
 end
 
 -- ПОПАПЫ -----------------------------------------------------------------
@@ -986,6 +1142,7 @@ function Window:_openConfigPopup(btn)
 			Weight = Enum.FontWeight.Bold, TextSize = 11, TextColor3 = Color3.new(1, 1, 1), Parent = createRow,
 		}, nil)
 		corner(6).Parent = createBtn
+		onAccent(function(c) createBtn.BackgroundColor3 = c end)
 
 		local listFrame = new("Frame", {
 			BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
@@ -1345,11 +1502,16 @@ function Group:AddModule(o)
 	-- встроенный бинд модуля
 	if o.Bind ~= false then
 		mod.BindObj = Library:_newBind(typeof(o.Bind) == "EnumItem" and o.Bind or nil, o.BindMode or "Toggle", function(state)
-			if mod.BindObj.Mode == "Hold" then mod:Set(state) else mod:Set(not mod.Enabled) end
+			if not mod.HasToggle then
+				if mod.BindObj.Mode ~= "Hold" or state then safe(mod.Callback, true) end
+			elseif mod.BindObj.Mode == "Hold" then mod:Set(state) else mod:Set(not mod.Enabled) end
 		end)
 	end
 
-	if o.Default then mod:Set(true, o.SilentDefault ~= false and false or true) end
+	if o.Default then
+		mod:Set(true, true)
+		if not o.SilentDefault then task.defer(safe, mod.Callback, true) end
+	end
 
 	table.insert(self.Modules, mod)
 	table.insert(win.AllModules or (function() win.AllModules = {}; return win.AllModules end)(), mod)
@@ -1640,7 +1802,6 @@ function Module:AddColorPicker(name, default, callback)
 	local f = self:_row(24)
 	elementLabel(f, name)
 	local swatch = textButton({
-        BackgroundTransparency = 0,
 		BackgroundColor3 = color, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0, 12),
 		Size = UDim2.fromOffset(28, 14), Parent = f,
 	})
@@ -1673,7 +1834,6 @@ function Module:AddColorPicker(name, default, callback)
 	}, { corner(9), stroke(Color3.new(0, 0, 0), 1.5, 0.2) })
 
 	local hue = textButton({
-        BackgroundTransparency = 0,
 		BackgroundColor3 = Color3.new(1, 1, 1), AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 0),
 		Size = UDim2.new(0, 14, 1, 0), Parent = body,
 	})
@@ -1788,6 +1948,8 @@ end
 function Module:AddKeybind(name, o, callback)
 	o = o or {}
 	local bind = Library:_newBind(o.Default, o.Mode or "Toggle", function(state) safe(callback, state) end)
+	self.Window.Binds = self.Window.Binds or {}
+	table.insert(self.Window.Binds, bind)
 	local el = self:_keybind(name, bind)
 	table.insert(self.Elements, el)
 	return el
@@ -1854,6 +2016,8 @@ end
 function Library:Destroy()
 	for _, w in ipairs(self.Windows) do pcall(function() w:Destroy() end) end
 	self.Windows = {}
+	table.clear(self._accentFns)
+	table.clear(self._binds)
 end
 
 -------------------------------------------------------------------------------
@@ -1940,6 +2104,19 @@ if RUN_DEMO then
 	local accent = colors:AddModule({ Name = "Accent", Toggle = false })
 	accent:AddColorPicker("Color", Theme.Accent, function(c) Library:SetAccent(c) end)
 	accent:AddLabel("Меняет цвет свитчей и слайдеров")
+
+	local fx = ThemeT:AddGroup({ Name = "Effects" })
+	local function fxModule(name, on, fn)
+		local m = fx:AddModule({ Name = name, Callback = fn })
+		m:Set(on, true)
+		return m
+	end
+	fxModule("Blur", true, function(v) Window:SetBlur(v) end)
+		:AddSlider("Size", { Min = 4, Max = 40, Default = 18 }, function(v) Window:SetBlurSize(v) end)
+	fxModule("Snow", true, function(v) Window:SetSnow(v) end)
+	fxModule("Watermark", true, function(v) Window:SetWatermark(v) end)
+	fxModule("Active List", true, function(v) Window:SetArrayList(v) end)
+	fxModule("Rainbow", false, function(v) Window:SetRainbow(v) end)
 
 	-- ===== IRC =====
 	local chat = IRC:AddGroup({ Name = "Chat" })
