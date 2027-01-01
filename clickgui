@@ -1,19 +1,16 @@
 --!nocheck
 --[[
-	ExpensiveUI1.0.1: порт Dropdown ClickGUI (Java, wtf.season.ui.dropdown) на Luau.
+	DropdownUI.lua: порт Dropdown ClickGUI (Java, wtf.season.ui.dropdown) на Luau.
 	Файл ничего не создаёт при загрузке, а только возвращает API.
 
 	Все размеры в коде заданы в «исходных единицах» Java (GUI scale 2).
 	1 единица = 2 пикселя Roblox (PX), поэтому на 1920x1080 размеры совпадают с оригиналом.
 
-	Дополнительные панели:
-	  window:CreateFriendPanel({ Name = "FriendList" })
-	  window:CreateConfigPanel({ Name = "Configs" })
-
-	Конфиги:
-	  window:SaveConfig("default")
-	  window:LoadConfig("default")
-	  window:DeleteConfig("default")
+	Одно окно с верхней навигацией: Modules / Friends / Configs.
+	CreatePanel() и CreateThemePanel() добавляют содержимое на страницу Modules.
+	FriendList и Configs создаются автоматически; публичные методы сохранены.
+	Конфиги сохраняют тему, анимации, Scale, состояния модулей, бинды
+	и значения всех компонентов, поддерживающих Get/Set.
 ]]
 
 local Players = game:GetService("Players")
@@ -103,6 +100,7 @@ local DefaultAnimations = {
 	Hover = { 0.12, Enum.EasingStyle.Quad },
 	Press = { 0.18, Enum.EasingStyle.Quad },
 	Color = { 0.15, Enum.EasingStyle.Quad },
+	Tab = { 0.18, Enum.EasingStyle.Quart },
 	Shimmer = { 0.8, Enum.EasingStyle.Sine },
 	ListEnter = { 0.28, Enum.EasingStyle.Back },
 	ButtonHover = { 0.14, Enum.EasingStyle.Quad },
@@ -595,7 +593,7 @@ function Slider:press(x, y, _, touch)
 	end
 	self.window:beginDrag(self.frame, function(dx)
 		self:Set((dx - 5) / (MODULE_W - 10) * (self.max - self.min) + self.min)
-	end, x, y, "ResizeH")
+	end, x, y, "ResizeH", self.module.panel)
 	return true
 end
 
@@ -947,14 +945,14 @@ function Picker:press(x, y, button, touch)
 		self.window:beginDrag(self.frame, function(_, dy)
 			self.h = math.clamp((dy - PICK_Y) / PICK_H, 0, 1)
 			self:commit()
-		end, x, y)
+		end, x, y, nil, self.module.panel)
 		return true
 	elseif inside(x, y, 5, PICK_Y, PICK_W, PICK_H) then
 		self.window:beginDrag(self.frame, function(dx, dy)
 			self.s = math.clamp((dx - 9) / (PICK_W - 8), 0, 1)
 			self.v = 1 - math.clamp((dy - PICK_Y - 4) / (PICK_H - 8), 0, 1)
 			self:commit()
-		end, x, y)
+		end, x, y, nil, self.module.panel)
 		return true
 	end
 	return false
@@ -1468,6 +1466,7 @@ function Panel.new(window, options, isStyle, specialKind)
 		name = options.Name,
 		isStyle = isStyle,
 		specialKind = specialKind,
+		width = specialKind and window.pageWidthUnits or PANEL_W,
 		specialRows = {},
 		specialHeaders = {},
 		modules = {},
@@ -1478,36 +1477,39 @@ function Panel.new(window, options, isStyle, specialKind)
 			or ((specialKind == "friends" or specialKind == "configs") and (HEADER_H + 20) or HEADER_H),
 	}, Panel)
 
+	local parentPage = specialKind == "friends" and window.pages.Friends
+		or (specialKind == "configs" and window.pages.Configs or window.pages.Modules)
 	self.button = new("TextButton", {
 		Name = "Panel_" .. options.Name,
 		Text = "",
 		AutoButtonColor = false,
 		BackgroundTransparency = 1,
 		BorderSizePixel = 0,
-		Size = UDim2.fromOffset(PANEL_W * PX, PANEL_H * PX),
+		Size = UDim2.fromOffset(self.width * PX, PANEL_H * PX),
 		ClipsDescendants = true,
-	}, window.root)
+	}, parentPage)
 
-	local headerClip = frame(self.button, 0, 0, PANEL_W, HEADER_H, 1)
+	local panelWidth = self.width
+	local headerClip = frame(self.button, 0, 0, panelWidth, HEADER_H, 1)
 	headerClip.ClipsDescendants = true
 	local headerRadius = isStyle and 9 or 12
-	local headerBg = frame(headerClip, 0, 0, PANEL_W, HEADER_H + headerRadius, 1, theme.HeaderColor)
+	local headerBg = frame(headerClip, 0, 0, panelWidth, HEADER_H + headerRadius, 1, theme.HeaderColor)
 	corner(headerBg, headerRadius)
 
-	local body = frame(self.button, 0, 0, PANEL_W, PANEL_H, 2, theme.PanelColor)
+	local body = frame(self.button, 0, 0, panelWidth, PANEL_H, 2, theme.PanelColor)
 	corner(body, 9)
 
-	local shadeClip = frame(self.button, 0, 0, PANEL_W, HEADER_H, 3)
+	local shadeClip = frame(self.button, 0, 0, panelWidth, HEADER_H, 3)
 	shadeClip.ClipsDescendants = true
-	local shade = frame(shadeClip, 0, 0, PANEL_W, HEADER_H + 9, 3, theme.HeaderShade)
+	local shade = frame(shadeClip, 0, 0, panelWidth, HEADER_H + 9, 3, theme.HeaderShade)
 	corner(shade, 9)
 	local shadeGradient = alphaGradient(shade, 0, 1, 0)
 
-	local separator = frame(self.button, 0, HEADER_H, PANEL_W, 0.5, 4, rgb(255, 255, 255))
+	local separator = frame(self.button, 0, HEADER_H, panelWidth, 0.5, 4, rgb(255, 255, 255))
 	local separatorGradient = gradient(separator, theme.SeparatorA, theme.SeparatorB)
 
 	-- Тонкая акцентная линия и разовый shimmer при открытии окна.
-	local accentLine = frame(headerClip, 0, HEADER_H - 1, PANEL_W, 0.7, 5, theme.Accent, 0.48)
+	local accentLine = frame(headerClip, 0, HEADER_H - 1, panelWidth, 0.7, 5, theme.Accent, 0.48)
 	local shimmer = frame(headerClip, -18, HEADER_H - 1.4, 16, 1.2, 6, theme.White, 0.15)
 	local shimmerGradient = new("UIGradient", {
 		Transparency = NumberSequence.new({
@@ -1517,13 +1519,13 @@ function Panel.new(window, options, isStyle, specialKind)
 		}),
 	}, shimmer)
 
-	local titleGlow = glow(self.button, PANEL_W / 2 + 5, 19.25, 30, 20, 38, 10, 4)
-	local title = label(self.button, theme, self.name, PANEL_W / 2, HEADER_H / 2, 11, 5, 0.5, theme.FontTitle)
+	local titleGlow = glow(self.button, panelWidth / 2 + 5, 19.25, 30, 20, 38, 10, 4)
+	local title = label(self.button, theme, self.name, panelWidth / 2, HEADER_H / 2, 11, 5, 0.5, theme.FontTitle)
 
-	self.content = frame(self.button, 0, self.contentTop, PANEL_W, PANEL_H - self.contentTop, 6)
+	self.content = frame(self.button, 0, self.contentTop, panelWidth, PANEL_H - self.contentTop, 6)
 	self.content.ClipsDescendants = true
 
-	local footer = frame(self.button, 0, PANEL_H - HEADER_H, PANEL_W, HEADER_H, 7, theme.FooterColor)
+	local footer = frame(self.button, 0, PANEL_H - HEADER_H, panelWidth, HEADER_H, 7, theme.FooterColor)
 	corner(footer, 7)
 	local footerGradient = alphaGradient(footer, 1, 0, 90)
 
@@ -1546,7 +1548,7 @@ function Panel.new(window, options, isStyle, specialKind)
 	table.insert(window.painters, paint)
 	paint()
 	self.shimmerMotion = window.animator:motion(0, function(value)
-		shimmer.Position = UDim2.fromOffset((-18 + (PANEL_W + 18) * value) * PX, (HEADER_H - 1.4) * PX)
+		shimmer.Position = UDim2.fromOffset((-18 + (panelWidth + 18) * value) * PX, (HEADER_H - 1.4) * PX)
 	end)
 
 	self.scrollMotion = window.animator:motion(0, function(value)
@@ -1791,14 +1793,14 @@ local function specialButton(window, parent, text, x, y, width, height, callback
 end
 
 function Panel:addSpecialHeader(text, offset)
-	local header = specialText(self.content, self.window.theme, text, 5, offset, MODULE_W - 10, 11, 5.8, self.window.theme.Accent, 9, self.window.theme.FontMedium)
+	local header = specialText(self.content, self.window.theme, text, 5, offset, self.width - 10, 11, 5.8, self.window.theme.Accent, 9, self.window.theme.FontMedium)
 	table.insert(self.specialHeaders, { object = header, offset = offset })
 	return header
 end
 
 function Panel:addAnimatedRow(offset, height)
 	local theme = self.window.theme
-	local rowFrame = frame(self.content, 5, offset, MODULE_W, height, 8, theme.ModuleColor, 1)
+	local rowFrame = frame(self.content, 5, offset, self.width - 10, height, 8, theme.ModuleColor, 1)
 	corner(rowFrame, 5)
 	local stroke = new("UIStroke", { Thickness = 0.8, Color = theme.Border, Transparency = 1 }, rowFrame)
 	local row = {
@@ -1903,9 +1905,9 @@ function Panel:refreshFriendList()
 			ZIndex = 10,
 		}, row.frame)
 		corner(avatar, 5)
-		local display = specialText(row.frame, self.window.theme, player.DisplayName, 28, 4, 61, 9, 5.6, self.window.theme.White, 10, self.window.theme.FontMedium)
-		local username = specialText(row.frame, self.window.theme, "@" .. player.Name, 28, 13, 61, 8, 4.8, self.window.theme.Label, 10)
-		local status = specialText(row.frame, self.window.theme, info.isFriend and "FRIEND" or "NOT FRIEND", 28, 20, 61, 6, 4.2, info.isFriend and self.window.theme.Accent or self.window.theme.Label, 10)
+		local display = specialText(row.frame, self.window.theme, player.DisplayName, 28, 4, math.max(50, self.width - 78), 9, 5.6, self.window.theme.White, 10, self.window.theme.FontMedium)
+		local username = specialText(row.frame, self.window.theme, "@" .. player.Name, 28, 13, math.max(50, self.width - 78), 8, 4.8, self.window.theme.Label, 10)
+		local status = specialText(row.frame, self.window.theme, info.isFriend and "FRIEND" or "NOT FRIEND", 28, 20, math.max(50, self.width - 78), 6, 4.2, info.isFriend and self.window.theme.Accent or self.window.theme.Label, 10)
 		table.insert(row.labels, display)
 		table.insert(row.labels, username)
 		table.insert(row.labels, status)
@@ -1916,7 +1918,7 @@ function Panel:refreshFriendList()
 			if ok and avatar.Parent then avatar.Image = image end
 		end)
 		local action = info.isFriend and "RM" or "ADD"
-		local actionButton, actionCleanup = specialButton(self.window, row.frame, action, 94, 6, 27, 15, function()
+		local actionButton, actionCleanup = specialButton(self.window, row.frame, action, self.width - 38, 6, 30, 15, function()
 			if not player.Parent then
 				self:refreshFriendList()
 				return
@@ -1974,15 +1976,15 @@ function Panel:refreshConfigList()
 	else
 		for _, configName in ipairs(names) do
 			local row = self:addAnimatedRow(y, 25)
-			local nameLabel = specialText(row.frame, self.window.theme, configName, 4, 3, 58, 18, 5.2, self.window.theme.White, 10, self.window.theme.FontMedium)
+			local nameLabel = specialText(row.frame, self.window.theme, configName, 4, 3, math.max(50, self.width - 91), 18, 5.2, self.window.theme.White, 10, self.window.theme.FontMedium)
 			table.insert(row.labels, nameLabel)
-			local loadButton, loadCleanup = specialButton(self.window, row.frame, "LOAD", 65, 5, 29, 15, function()
+			local loadButton, loadCleanup = specialButton(self.window, row.frame, "LOAD", self.width - 73, 5, 32, 15, function()
 				local ok, message = self.window:LoadConfig(configName)
 				if self.configHint then
 					self.configHint.Text = ok and ("LOADED  ·  " .. configName) or ("ERROR  ·  " .. tostring(message))
 				end
 			end)
-			local deleteButton, deleteCleanup = specialButton(self.window, row.frame, "X", 97, 5, 22, 15, function()
+			local deleteButton, deleteCleanup = specialButton(self.window, row.frame, "X", self.width - 37, 5, 24, 15, function()
 				local ok, message = self.window:DeleteConfig(configName)
 				if self.configHint then
 					self.configHint.Text = ok and ("DELETED  ·  " .. configName) or ("ERROR  ·  " .. tostring(message))
@@ -2001,8 +2003,8 @@ end
 function Panel:setupSpecial()
 	local theme = self.window.theme
 	if self.specialKind == "friends" then
-		self.specialHeader = specialText(self.button, theme, "SERVER PLAYERS", 5, HEADER_H + 3, 91, 14, 5.6, theme.Accent, 9, theme.FontMedium)
-		specialButton(self.window, self.button, "REFRESH", 96, HEADER_H + 2, 34, 15, function()
+		self.specialHeader = specialText(self.button, theme, "SERVER PLAYERS", 5, HEADER_H + 3, self.width - 48, 14, 5.6, theme.Accent, 9, theme.FontMedium)
+		specialButton(self.window, self.button, "REFRESH", self.width - 39, HEADER_H + 2, 34, 15, function()
 			self:refreshFriendList()
 		end)
 		self:refreshFriendList()
@@ -2015,7 +2017,7 @@ function Panel:setupSpecial()
 	elseif self.specialKind == "configs" then
 		self.configBox = new("TextBox", {
 			Position = UDim2.fromOffset(5 * PX, (HEADER_H + 2) * PX),
-			Size = UDim2.fromOffset(83 * PX, 15 * PX),
+			Size = UDim2.fromOffset(math.min(260, self.width - 60) * PX, 15 * PX),
 			BackgroundColor3 = theme.InputColor,
 			BackgroundTransparency = 1 - theme.InputAlpha,
 			BorderSizePixel = 0,
@@ -2037,14 +2039,14 @@ function Panel:setupSpecial()
 		table.insert(self.window.connections, self.configBox.FocusLost:Connect(function()
 			self.configStroke.Color = self.window.theme.Border
 		end))
-		specialButton(self.window, self.button, "SAVE", 92, HEADER_H + 2, 38, 15, function()
+		specialButton(self.window, self.button, "SAVE", self.width - 43, HEADER_H + 2, 38, 15, function()
 			local ok, message = self.window:SaveConfig(self.configBox.Text)
 			if self.configHint then
 				self.configHint.Text = ok and ("SAVED  ·  " .. tostring(message)) or ("ERROR  ·  " .. tostring(message))
 			end
 			self:refreshConfigList()
 		end)
-		self.configHint = specialText(self.button, theme, "CONFIG STORAGE", 5, HEADER_H + 17, 125, 8, 4.4, theme.Label, 9)
+		self.configHint = specialText(self.button, theme, "CONFIG STORAGE", 5, HEADER_H + 17, self.width - 10, 8, 4.4, theme.Label, 9)
 		self:refreshConfigList()
 	end
 end
@@ -2102,6 +2104,9 @@ function Window.new(library, options)
 		originalQuirks = options.OriginalQuirks == true,
 		panels = {},
 		modules = {},
+		activeTab = "Modules",
+		pages = {},
+		tabButtons = {},
 		binds = {},
 		painters = {},
 		connections = {},
@@ -2129,6 +2134,68 @@ function Window.new(library, options)
 	}, self.gui)
 	self.uiScale = new("UIScale", { Scale = 0.001 }, self.root)
 
+	-- Единая большая доска: верхняя навигация + три переключаемые страницы.
+	self.board = new("Frame", {
+		Name = "DropdownBoard",
+		Position = UDim2.fromOffset(-420, -405),
+		Size = UDim2.fromOffset(840, 810),
+		BackgroundColor3 = theme.PanelColor,
+		BackgroundTransparency = 0.04,
+		BorderSizePixel = 0,
+		ClipsDescendants = true,
+		ZIndex = 1,
+	}, self.root)
+	corner(self.board, 12)
+	self.boardStroke = new("UIStroke", { Thickness = 1, Color = theme.Border, Transparency = 0.12 }, self.board)
+	self.boardTop = new("Frame", {
+		Name = "TopNavigation", Size = UDim2.new(1, 0, 0, 52),
+		BackgroundColor3 = theme.HeaderColor, BackgroundTransparency = 1 - theme.HeaderAlpha,
+		BorderSizePixel = 0, ZIndex = 2,
+	}, self.board)
+	local topCorner = corner(self.boardTop, 12)
+	self.topLine = new("Frame", {
+		Position = UDim2.new(0, 0, 1, -1), Size = UDim2.new(1, 0, 0, 1),
+		BackgroundColor3 = theme.Accent, BackgroundTransparency = 0.35, BorderSizePixel = 0, ZIndex = 4,
+	}, self.boardTop)
+	self.pages.Modules = new("Frame", { Name = "Page_Modules", Position = UDim2.fromOffset(12, 60),
+		Size = UDim2.new(1, -24, 1, -72), BackgroundTransparency = 1, BorderSizePixel = 0, ClipsDescendants = true, ZIndex = 1 }, self.board)
+	self.pages.Friends = new("Frame", { Name = "Page_Friends", Position = UDim2.fromOffset(12, 60),
+		Size = UDim2.new(1, -24, 1, -72), BackgroundTransparency = 1, BorderSizePixel = 0, ClipsDescendants = true, Visible = false, ZIndex = 1 }, self.board)
+	self.pages.Configs = new("Frame", { Name = "Page_Configs", Position = UDim2.fromOffset(12, 60),
+		Size = UDim2.new(1, -24, 1, -72), BackgroundTransparency = 1, BorderSizePixel = 0, ClipsDescendants = true, Visible = false, ZIndex = 1 }, self.board)
+	self.tabIndicator = new("Frame", { Position = UDim2.fromOffset(14, 47), Size = UDim2.fromOffset(108, 2),
+		BackgroundColor3 = theme.Accent, BorderSizePixel = 0, ZIndex = 5 }, self.boardTop)
+	corner(self.tabIndicator, 2)
+	self.tabIndicatorMotion = self.animator:motion(14, function(x)
+		if self.tabIndicator and self.tabIndicator.Parent then self.tabIndicator.Position = UDim2.fromOffset(x, 47) end
+	end)
+	local tabSpecs = { {"Modules", 14}, {"Friends", 130}, {"Configs", 246} }
+	for _, spec in ipairs(tabSpecs) do
+		local tabName, x = spec[1], spec[2]
+		local tab = new("TextButton", { Name = "Tab_" .. tabName, Position = UDim2.fromOffset(x, 7),
+			Size = UDim2.fromOffset(108, 38), BackgroundColor3 = theme.StyleCard, BackgroundTransparency = 1,
+			BorderSizePixel = 0, AutoButtonColor = false, Text = tabName, TextColor3 = theme.Label,
+			TextSize = 14, Font = theme.FontMedium, ZIndex = 4 }, self.boardTop)
+		corner(tab, 6)
+		local hoverStroke = new("UIStroke", { Thickness = 1, Color = theme.BorderHover, Transparency = 1 }, tab)
+		tab.MouseEnter:Connect(function()
+			if self.animations.Micro and tabName ~= self.activeTab then
+				TweenService:Create(tab, TweenInfo.new(0.12, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {BackgroundTransparency = 0.35}):Play()
+				hoverStroke.Transparency = 0.35
+			end
+		end)
+		tab.MouseLeave:Connect(function()
+			if tabName ~= self.activeTab then
+				TweenService:Create(tab, TweenInfo.new(0.12, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {BackgroundTransparency = 1}):Play()
+				hoverStroke.Transparency = 1
+			end
+		end)
+		tab.Activated:Connect(function() if not self.destroyed then self:SetTab(tabName) end end)
+		self.tabButtons[tabName] = { button = tab, stroke = hoverStroke, x = x }
+	end
+	self.pageWidthUnits = 435
+	self.pageHeightUnits = PANEL_H
+
 	-- освобождает курсор в играх с захватом мыши
 	new("TextButton", {
 		Name = "Modal",
@@ -2144,6 +2211,7 @@ function Window.new(library, options)
 	self.openMotion = self.animator:motion(0, function(value)
 		self:applyOpen(value)
 	end)
+	self:SetTab("Modules", true)
 
 	self.gui.Parent = parent
 
@@ -2177,28 +2245,47 @@ end
 
 ------------------------------------------------------------------- layout ---
 function Window:layout()
-	local count = #self.panels
-	if count == 0 then
-		return
+	if not self.board or self.destroyed then return end
+	local modulePanels = {}
+	for _, panel in ipairs(self.panels) do
+		if not panel.specialKind then table.insert(modulePanels, panel) end
 	end
-	local total = count * (PANEL_W + PANEL_GAP)
+	-- Одинаковая широкая доска на всех страницах, рассчитанная на три панели модулей.
+	local pageWidthUnits = 3 * PANEL_W + 2 * 9 + 12
+	self.pageWidthUnits = pageWidthUnits
+	local pageWidthPx = pageWidthUnits * PX
+	local pageHeightPx = PANEL_H * PX
+	local boardWidthPx = pageWidthPx + 24
+	local boardHeightPx = pageHeightPx + 72
+	self.board.Size = UDim2.fromOffset(boardWidthPx, boardHeightPx)
+	self.board.Position = UDim2.fromOffset(-boardWidthPx / 2, -boardHeightPx / 2)
+	for _, page in pairs(self.pages) do
+		page.Size = UDim2.fromOffset(pageWidthPx, pageHeightPx)
+	end
+	self.pages.Modules.Position = UDim2.fromOffset(12, 60)
+	self.pages.Friends.Position = UDim2.fromOffset(12, 60)
+	self.pages.Configs.Position = UDim2.fromOffset(12, 60)
+
+	for i, panel in ipairs(modulePanels) do
+		local col = (i - 1) % 3
+		local row = math.floor((i - 1) / 3)
+		place(panel.button, 6 + col * (PANEL_W + 9), row * (PANEL_H + 8), PANEL_W, PANEL_H)
+	end
+	for _, panel in ipairs(self.panels) do
+		if panel.specialKind then
+			panel.width = pageWidthUnits
+			panel.button.Size = UDim2.fromOffset(pageWidthPx, pageHeightPx)
+			place(panel.button, 0, 0)
+			if panel.content then place(panel.content, 0, panel.contentTop, panel.width, PANEL_H - panel.contentTop) end
+		end
+	end
+
 	local size = self.gui.AbsoluteSize
 	local fit = self.userScale
 	if size.X > 0 and size.Y > 0 then
-		fit = math.min(fit, size.X / (total * PX), size.Y / ((PANEL_H + 20) * PX))
+		fit = math.min(fit, size.X / boardWidthPx, size.Y / boardHeightPx)
 	end
 	self.fit = math.max(fit, self.minScale)
-
-	-- обычные панели в порядке создания, панели тем всегда последними
-	local index = 0
-	for _, wantStyle in ipairs({ false, true }) do
-		for _, panel in ipairs(self.panels) do
-			if panel.isStyle == wantStyle then
-				place(panel.button, -total / 2 + index * (PANEL_W + PANEL_GAP) + PANEL_GAP / 2, -PANEL_H / 2)
-				index += 1
-			end
-		end
-	end
 	self:applyOpen(self.openMotion.value)
 end
 
@@ -2276,6 +2363,9 @@ end
 
 function Window:CreateFriendPanel(options)
 	options = options or {}
+	for _, existing in ipairs(self.panels) do
+		if existing.specialKind == "friends" then return existing end
+	end
 	options.Name = options.Name or "FriendList"
 	local panel = Panel.new(self, options, false, "friends")
 	table.insert(self.panels, panel)
@@ -2285,11 +2375,51 @@ end
 
 function Window:CreateConfigPanel(options)
 	options = options or {}
+	for _, existing in ipairs(self.panels) do
+		if existing.specialKind == "configs" then return existing end
+	end
 	options.Name = options.Name or "Configs"
 	local panel = Panel.new(self, options, false, "configs")
 	table.insert(self.panels, panel)
 	self:layout()
 	return panel
+end
+
+function Window:SetTab(name, instant)
+	if name ~= "Modules" and name ~= "Friends" and name ~= "Configs" then return false end
+	if self.activeTab ~= name then
+		self:cancelCapture()
+		self:blurInputs()
+		self.drag, self.touch = nil, nil
+		self.hoveredPanel = nil
+		self:onHover(nil)
+	end
+	self.activeTab = name
+	for pageName, page in pairs(self.pages) do
+		local active = pageName == name
+		page.Visible = active
+		if active and not instant then
+			page.Position = UDim2.fromOffset(12, 66)
+			TweenService:Create(page, TweenInfo.new(self.animations.Enabled and 0.18 or 0, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {Position = UDim2.fromOffset(12, 60)}):Play()
+		end
+	end
+	for tabName, info in pairs(self.tabButtons) do
+		local active = tabName == name
+		info.button.TextColor3 = active and self.theme.White or self.theme.Label
+		info.button.BackgroundColor3 = self.theme.StyleCard
+		info.button.BackgroundTransparency = active and 0.15 or 1
+		info.stroke.Transparency = active and 0.45 or 1
+	end
+	local target = self.tabButtons[name]
+	if target and self.tabIndicatorMotion then
+		if instant then self.tabIndicatorMotion:set(target.x) else self.tabIndicatorMotion:to(target.x, "Tab") end
+	end
+	self:applyOpen(self.openMotion.value)
+	return true
+end
+
+function Window:GetTab()
+	return self.activeTab
 end
 
 ---------------------------------------------------------------------------
@@ -2350,15 +2480,25 @@ end
 
 function Window:BuildConfigData()
 	local data = {
-		Version = 1,
+		Version = 2,
 		Theme = encodeConfigValue(self.theme),
+		Animations = encodeConfigValue(self.animations),
+		Window = { Scale = self.userScale, ToggleKey = encodeConfigValue(self.toggleKey), ActiveTab = self.activeTab },
+		StylePanels = {},
 		Modules = {},
 	}
+	for _, panel in ipairs(self.panels) do
+		if panel.isStyle then
+			table.insert(data.StylePanels, { Name = panel.name, Selected = panel.current })
+		end
+	end
 	for moduleIndex, module in ipairs(self.modules) do
 		local entry = {
 			Index = moduleIndex,
+			Panel = module.panel and module.panel.name or "",
 			Name = module.name,
 			Enabled = module.enabled == true,
+			Expanded = module.expanded == true,
 			HasBind = module.bind ~= nil,
 			Bind = encodeConfigValue(module.bind),
 			Components = {},
@@ -2444,23 +2584,39 @@ function Window:LoadConfig(name)
 	if not okDecode or type(data) ~= "table" then return false, "Invalid config JSON" end
 	if data.Theme then
 		local savedTheme = decodeConfigValue(data.Theme)
-		if type(savedTheme) == "table" then self:SetTheme(savedTheme) end
+		if type(savedTheme) == "table" then
+			self:SetTheme(savedTheme)
+			if self.library and self.library.Theme then merge(self.library.Theme, savedTheme) end
+		end
 	elseif data.Accent then
 		-- Совместимость с ранними конфигами версии 1.1.0.
 		local accent = decodeConfigValue(data.Accent)
 		if typeof(accent) == "Color3" then self:SetTheme({ Accent = accent }) end
 	end
+	if data.Animations then
+		local savedAnimations = decodeConfigValue(data.Animations)
+		if type(savedAnimations) == "table" then self:SetAnimations(savedAnimations) end
+	end
+	if type(data.Window) == "table" then
+		if type(data.Window.Scale) == "number" then self.userScale = math.clamp(data.Window.Scale, self.minScale, 2) end
+		local savedToggle = decodeConfigValue(data.Window.ToggleKey)
+		if typeof(savedToggle) == "EnumItem" then self.toggleKey = savedToggle end
+		self:layout()
+	end
 	for _, savedModule in ipairs(data.Modules or {}) do
 		local module = self.modules[savedModule.Index]
-		if not module or module.name ~= savedModule.Name then
+		if not module or module.name ~= savedModule.Name or (savedModule.Panel and savedModule.Panel ~= "" and module.panel.name ~= savedModule.Panel) then
 			module = nil
 			for _, candidate in ipairs(self.modules) do
-				if candidate.name == savedModule.Name then module = candidate; break end
+				if candidate.name == savedModule.Name and (not savedModule.Panel or savedModule.Panel == "" or (candidate.panel and candidate.panel.name == savedModule.Panel)) then
+					module = candidate; break
+				end
 			end
 		end
 		if module then
 			module:Set(savedModule.Enabled == true)
 			module:SetBind(savedModule.HasBind and decodeConfigValue(savedModule.Bind) or nil)
+			if savedModule.Expanded ~= nil then module:SetExpanded(savedModule.Expanded == true) end
 			for _, savedComponent in ipairs(savedModule.Components or {}) do
 				local component = module.components[savedComponent.Index]
 				if not component or component.name ~= savedComponent.Name then
@@ -2476,6 +2632,22 @@ function Window:LoadConfig(name)
 				end
 			end
 		end
+	end
+	for _, savedPanel in ipairs(data.StylePanels or {}) do
+		for _, panel in ipairs(self.panels) do
+			if panel.isStyle and panel.name == savedPanel.Name then
+				for _, style in ipairs(panel.styles) do
+					if style.name == savedPanel.Selected then panel:selectStyle(style); break end
+				end
+			end
+		end
+	end
+	if data.Theme then
+		local exactTheme = decodeConfigValue(data.Theme)
+		if type(exactTheme) == "table" then self:SetTheme(exactTheme) end
+	end
+	if type(data.Window) == "table" and type(data.Window.ActiveTab) == "string" then
+		self:SetTab(data.Window.ActiveTab, true)
 	end
 	return true, name
 end
@@ -2497,6 +2669,18 @@ end
 function Window:repaint()
 	for _, painter in ipairs(self.painters) do
 		painter()
+	end
+	if self.board then
+		self.board.BackgroundColor3 = self.theme.PanelColor
+		if self.boardStroke then self.boardStroke.Color = self.theme.Border end
+		if self.boardTop then self.boardTop.BackgroundColor3 = self.theme.HeaderColor end
+		if self.topLine then self.topLine.BackgroundColor3 = self.theme.Accent end
+		for name, info in pairs(self.tabButtons) do
+			local active = name == self.activeTab
+			info.button.TextColor3 = active and self.theme.White or self.theme.Label
+			info.button.BackgroundColor3 = self.theme.StyleCard
+			info.stroke.Color = self.theme.BorderHover
+		end
 	end
 	self:applyOpen(self.openMotion.value)
 end
@@ -2540,7 +2724,7 @@ end
 -------------------------------------------------------------------- input ---
 -- пикселей на одну исходную единицу с учётом всех масштабов
 function Window:unit(panel)
-	return panel.button.AbsoluteSize.X / PANEL_W
+	return panel.button.AbsoluteSize.X / (panel.width or PANEL_W)
 end
 
 function Window:localPoint(panel, position)
@@ -2628,8 +2812,8 @@ function Window:onPanelInput(panel, input)
 	end
 end
 
-function Window:beginDrag(origin, move, x, y, cursor)
-	self.drag = { origin = origin, move = move, cursor = cursor }
+function Window:beginDrag(origin, move, x, y, cursor, panel)
+	self.drag = { origin = origin, move = move, cursor = cursor, panel = panel }
 	move(x, y)
 	self:setCursor(cursor)
 end
@@ -2641,7 +2825,7 @@ function Window:onInputChanged(input)
 	end
 	local drag = self.drag
 	if drag then
-		local panel = self.panels[1]
+		local panel = drag.panel or self.panels[1]
 		local k = self:unit(panel)
 		local origin = drag.origin.AbsolutePosition
 		drag.move((input.Position.X - origin.X) / k, (input.Position.Y - origin.Y) / k)
@@ -2824,7 +3008,7 @@ end
 ---------------------------------------------------------------------------
 
 local Dropdown = {
-	Version = "1.1.0",
+	Version = "2.0.0",
 	Assets = Assets,
 	Theme = copy(DefaultTheme),
 	Animations = copy(DefaultAnimations),
@@ -2841,6 +3025,9 @@ function Dropdown:CreateWindow(options)
 		error("[DropdownUI] не удалось создать окно: " .. tostring(result), 2)
 	end
 	self.Window = result
+	-- Friends и Configs — встроенные страницы верхней навигации; Main их создавать не обязан.
+	result:CreateFriendPanel({ Name = "Friends" })
+	result:CreateConfigPanel({ Name = "Configs" })
 	-- открываем в следующем кадре, когда панели уже добавлены
 	task.defer(function()
 		if not result.destroyed and options.Visible ~= false then
