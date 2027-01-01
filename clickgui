@@ -1,6 +1,6 @@
 --!nocheck
 --[[
-	DropdownUI.lua: порт Dropdown ClickGUI (Java, wtf.season.ui.dropdown) на Luau.
+	ExpensiveUI1.0.1: порт Dropdown ClickGUI (Java, wtf.season.ui.dropdown) на Luau.
 	Файл ничего не создаёт при загрузке, а только возвращает API.
 
 	Все размеры в коде заданы в «исходных единицах» Java (GUI scale 2).
